@@ -28,7 +28,7 @@ hmac = "0.13"
 pbkdf2 = { version = "0.13", features = ["sha2"] }
 sha1 = "0.11"
 rpassword = "7.5"
-rsa = { version = "0.10.0-rc.21", features = ["getrandom", "sha1"] }
+rsa = { version = "0.10.0", features = ["getrandom", "sha1"] }
 zeroize = { version = "1.9", features = ["derive"] }
 fs4 = "1.1"
 percent-encoding = "2"
@@ -49,7 +49,7 @@ windows-native-keyring-store = "1"
 tempfile = "3.27"
 wiremock = "0.6"
 tokio-test = "0.4"
-rstest = "0.28"
+rstest = "0.29"
 rand = "0.10"
 rand_core = "0.10"
 assert_cmd = "2.2"
