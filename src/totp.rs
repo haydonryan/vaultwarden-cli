@@ -147,7 +147,10 @@ const fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "accumulator bits are masked to <=255 before the u8 cast"
+)]
 fn decode_base32(value: &str) -> Result<Vec<u8>> {
     let mut output = Vec::with_capacity(value.len() * 5 / 8 + 1);
     let mut accumulator = 0_u32;
@@ -175,7 +178,10 @@ fn decode_base32(value: &str) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "TOTP counter and digest bytes fit the bounded u8/ u32 fields"
+)]
 fn generate_config(config: &TotpConfig, timestamp: u64) -> Result<String> {
     let counter = timestamp
         .checked_div(config.period)

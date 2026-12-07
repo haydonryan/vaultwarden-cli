@@ -306,7 +306,10 @@ fn split_run_trailing(item: &[String], run_args: &[&str]) -> (Vec<String>, Vec<S
     (item, command)
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "CLI dispatch and raw-argument rewriting form one cohesive entry point"
+)]
 async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome> {
     // Propagate global security flags to library code
     vaultwarden_cli::crypto::set_allow_insecure_mac(cli.allow_insecure_mac);
@@ -449,7 +452,10 @@ async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome
 }
 
 #[cfg(test)]
-#[allow(clippy::significant_drop_tightening)]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "test module guard intentionally spans assertions"
+)]
 mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};

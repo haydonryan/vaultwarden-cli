@@ -184,7 +184,11 @@ impl LiveTestEnv {
 
     // ── Private helpers ────────────────────────────────────────────────────
 
-    #[allow(clippy::too_many_lines, clippy::similar_names)]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::similar_names,
+        reason = "test fixture setup uses t0/t1 style names and one cohesive server bootstrap"
+    )]
     async fn create(server_url: String, admin_token: String) -> Result<Self> {
         install_rustls_crypto_provider();
         let http = Client::new();
@@ -678,7 +682,10 @@ async fn create_folder(
         .with_context(|| format!("no ID in folder response: {parsed}"))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test fixture mirrors the production cipher create fields"
+)]
 async fn create_login(
     http: &Client,
     server_url: &str,
@@ -748,7 +755,10 @@ async fn create_note(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test fixture mirrors the production cipher create fields"
+)]
 async fn create_card(
     http: &Client,
     server_url: &str,
@@ -783,7 +793,10 @@ async fn create_card(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test fixture mirrors the production cipher create fields"
+)]
 async fn create_ssh(
     http: &Client,
     server_url: &str,
