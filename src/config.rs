@@ -233,7 +233,10 @@ pub fn write_secure(path: &std::path::Path, content: impl AsRef<[u8]>) -> Result
             parent.display()
         )
     }
-    #[allow(unreachable_code)]
+    #[allow(
+        unreachable_code,
+        reason = "cfg-gated platform branches leave this fallback reachable on other targets"
+    )]
     fs::write(path, content).map_err(|e| anyhow::anyhow!("Failed to write {}: {e}", path.display()))
 }
 
@@ -250,7 +253,10 @@ fn set_secure_dir_permissions(path: &std::path::Path) -> Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))
             .with_context(|| format!("Failed to set secure permissions on {}", path.display()))?;
     }
-    #[allow(unreachable_code)]
+    #[allow(
+        unreachable_code,
+        reason = "cfg-gated platform branches leave this fallback reachable on other targets"
+    )]
     Ok(())
 }
 
@@ -260,7 +266,10 @@ fn set_secure_file_permissions(path: &std::path::Path) -> Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
             .with_context(|| format!("Failed to set secure permissions on {}", path.display()))?;
     }
-    #[allow(unreachable_code)]
+    #[allow(
+        unreachable_code,
+        reason = "cfg-gated platform branches leave this fallback reachable on other targets"
+    )]
     Ok(())
 }
 
@@ -724,7 +733,10 @@ impl Config {
     ///
     /// Returns an error if the keys cannot be serialized or written to the
     /// selected storage.
-    #[allow(clippy::option_if_let_else)]
+    #[allow(
+        clippy::option_if_let_else,
+        reason = "explicit if-let keeps early-return error handling readable"
+    )]
     pub fn save_keys(&self) -> Result<KeyPersistenceOutcome> {
         // Store keys in the OS keyring instead of a plaintext file.
         // If keyring is unavailable, default to no-persist rather than writing
@@ -941,7 +953,10 @@ impl Config {
     /// # Errors
     ///
     /// Returns an error if the tokens cannot be serialized or written.
-    #[allow(clippy::option_if_let_else)]
+    #[allow(
+        clippy::option_if_let_else,
+        reason = "explicit if-let keeps early-return error handling readable"
+    )]
     pub fn save_tokens(&self) -> Result<()> {
         let access_token = match &self.access_token {
             None => return Ok(()), // nothing to persist
@@ -1182,7 +1197,10 @@ fn ensure_native_keyring_store() -> Result<()> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unnecessary_wraps)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "test helper mirrors the fallible production install signature"
+)]
 const fn install_native_keyring_store() -> Result<()> {
     Ok(())
 }

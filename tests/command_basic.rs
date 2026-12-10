@@ -1674,7 +1674,10 @@ async fn get_totp_fallback_ignores_whitespace_only_seed() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single integration test covers legacy get plus id/search error behavior"
+)]
 async fn get_totp_supports_id_and_search_errors_without_changing_legacy_get() {
     let ctx = TestContext::new();
     let keys = test_crypto_keys();

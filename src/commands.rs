@@ -34,7 +34,10 @@ use crate::config::{
     self, Config, KeyPersistenceOutcome, LoggedInLocked, LoggedInUnlocked, LoggedOut, Session,
 };
 use crate::crypto::{CryptoKeys, KdfIterations, MasterKey};
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "model imports are re-exported for downstream command modules"
+)]
 use crate::models::{
     Cipher, CipherData, CipherId, CipherOutput, CipherType, CollectionId, FieldOutput, FolderId,
     LoginData, OrgId, UserId,
@@ -57,7 +60,10 @@ async fn acquire_token_refresh_lock(config: &Config) -> Result<TokenRefreshLock>
         .context("Token refresh lock task failed")?
 }
 
-#[allow(clippy::needless_pass_by_value)]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "lock helper owns the path so the blocking file lock outlives the borrow"
+)]
 fn acquire_token_refresh_lock_blocking(path: std::path::PathBuf) -> Result<TokenRefreshLock> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -578,7 +584,10 @@ fn cipher_matches_filters(
     true
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "retained for API parity and exercised by integration tests"
+)]
 fn find_cipher_output(
     ciphers: &[Cipher],
     config: &Config,
@@ -925,13 +934,19 @@ fn try_decrypt_cipher_subfield(
         .transpose()
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "retained for API parity and exercised by integration tests"
+)]
 fn decrypt_cipher(cipher: &Cipher, keys: &CryptoKeys) -> Result<CipherOutput> {
     decrypt_cipher_with_profile(cipher, keys, CipherDecryptionProfile::full())
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "profile mirrors the server's independent cipher boolean flags"
+)]
 struct CipherDecryptionProfile {
     username: bool,
     password: bool,
@@ -1053,7 +1068,10 @@ fn decrypt_optional_cipher_subfield(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "per-field decryption and output assembly form one cohesive cipher profile pass"
+)]
 fn decrypt_cipher_with_profile(
     cipher: &Cipher,
     keys: &CryptoKeys,
@@ -2049,7 +2067,10 @@ fn get_field_string(field: Option<&str>, name: &str) -> Result<String> {
         .map(std::string::ToString::to_string)
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "all output formats share one match and are kept together for readable dispatch"
+)]
 fn format_cipher_output(output: &CipherOutput, format: OutputFormat) -> Result<String> {
     match format {
         OutputFormat::Json => Ok(serde_json::to_string_pretty(output)?),
@@ -2154,7 +2175,10 @@ pub struct RunOptions<'a> {
 /// Returns an error if no selection filter is given, the vault data cannot
 /// be loaded, no matching item is found, or a selected item cannot be
 /// decrypted.
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "interpolation, child launch, and secret cleanup form one linear run flow"
+)]
 pub async fn run_with_secrets(options: RunOptions<'_>) -> Result<CommandOutcome> {
     let RunOptions {
         requested_items,
@@ -2417,14 +2441,20 @@ fn run_with_decrypted_outputs(
 
 // ── Session-state helpers (used by tests, kept for backwards compat) ────────
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "retained for API parity and exercised by integration tests"
+)]
 fn lock_loaded_config(config: &Config) -> Result<()> {
     config.delete_saved_keys()?;
     println!("Vault locked.");
     Ok(())
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "retained for API parity and exercised by integration tests"
+)]
 fn ensure_unlocked(config: &Config) -> Result<()> {
     if config.crypto_keys.is_none() {
         anyhow::bail!("Vault is locked. Please run 'vaultwarden-cli unlock' first.");
@@ -2432,7 +2462,10 @@ fn ensure_unlocked(config: &Config) -> Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "retained for API parity and exercised by integration tests"
+)]
 fn logout_loaded_config(mut config: Config) -> Result<()> {
     if !config.is_logged_in() {
         println!("Not currently logged in.");
