@@ -528,6 +528,9 @@ mod tests {
             let config_dir = config_root.join("vaultwarden-cli");
 
             let config_dir_override = Config::scoped_config_dir_override_for_thread(&config_dir);
+            // SAFETY: environment mutation is serialised by `ENV_LOCK`,
+            // whose guard is held for the lifetime of this `TestEnv`; no
+            // other thread mutates process environment variables here.
             unsafe {
                 std::env::set_var("VAULTWARDEN_ALLOW_INSECURE_KEY_FILE", "true");
             }
@@ -561,6 +564,9 @@ mod tests {
 
     impl Drop for TestEnv {
         fn drop(&mut self) {
+            // SAFETY: environment mutation is serialised by `ENV_LOCK`, and
+            // this `TestEnv` still holds that guard during `drop`, so no
+            // other thread mutates process environment variables here.
             unsafe {
                 std::env::remove_var("VAULTWARDEN_ALLOW_INSECURE_KEY_FILE");
             }
