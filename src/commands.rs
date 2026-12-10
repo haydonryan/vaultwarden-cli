@@ -586,7 +586,7 @@ fn cipher_matches_filters(
 
 #[allow(
     dead_code,
-    reason = "retained for API parity and exercised by integration tests"
+    reason = "retained for API parity and exercised by unit tests in this module"
 )]
 fn find_cipher_output(
     ciphers: &[Cipher],
@@ -936,7 +936,7 @@ fn try_decrypt_cipher_subfield(
 
 #[allow(
     dead_code,
-    reason = "retained for API parity and exercised by integration tests"
+    reason = "retained for API parity and exercised by unit tests in this module"
 )]
 fn decrypt_cipher(cipher: &Cipher, keys: &CryptoKeys) -> Result<CipherOutput> {
     decrypt_cipher_with_profile(cipher, keys, CipherDecryptionProfile::full())
@@ -2443,7 +2443,7 @@ fn run_with_decrypted_outputs(
 
 #[allow(
     dead_code,
-    reason = "retained for API parity and exercised by integration tests"
+    reason = "retained for API parity and exercised by unit tests in this module"
 )]
 fn lock_loaded_config(config: &Config) -> Result<()> {
     config.delete_saved_keys()?;
@@ -2453,7 +2453,7 @@ fn lock_loaded_config(config: &Config) -> Result<()> {
 
 #[allow(
     dead_code,
-    reason = "retained for API parity and exercised by integration tests"
+    reason = "retained for API parity and exercised by unit tests in this module"
 )]
 fn ensure_unlocked(config: &Config) -> Result<()> {
     if config.crypto_keys.is_none() {
@@ -2464,7 +2464,7 @@ fn ensure_unlocked(config: &Config) -> Result<()> {
 
 #[allow(
     dead_code,
-    reason = "retained for API parity and exercised by integration tests"
+    reason = "retained for API parity and exercised by unit tests in this module"
 )]
 fn logout_loaded_config(mut config: Config) -> Result<()> {
     if !config.is_logged_in() {
