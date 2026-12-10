@@ -145,31 +145,33 @@ fn command_args() -> Vec<Vec<&'static str>> {
     ]
 }
 
-fn fixture_ciphers(count: usize) -> Vec<Cipher> {
+fn fixture_ciphers(count: usize) -> Result<Vec<Cipher>, String> {
     (0..count)
-        .map(|i| Cipher {
-            id: CipherId::new(format!("cipher-{i:04}")).unwrap(),
-            organization_id: Some(OrgId::new(format!("org-{}", i % 4)).unwrap()),
-            deleted_date: None,
-            name: Some(format!("service-{i:04}")),
-            notes: Some(format!("deterministic note {i}")),
-            folder_id: Some(FolderId::new(format!("folder-{}", i % 8)).unwrap()),
-            collection_ids: vec![CollectionId::new(format!("collection-{}", i % 6)).unwrap()],
-            fields: Some(vec![FieldData {
-                name: Some("api-token".to_string()),
-                value: Some(format!("token-{i:04}")),
-                r#type: FieldType::Hidden,
-            }]),
-            data: None,
-            cipher_data: Some(CipherData::Login(LoginData {
-                username: Some(format!("user-{i}@example.com")),
-                password: Some(format!("password-{i:04}")),
-                totp: None,
-                uris: Some(vec![UriData {
-                    uri: Some(format!("https://service-{i:04}.example.com/login")),
-                    r#match: None,
+        .map(|i| -> Result<Cipher, String> {
+            Ok(Cipher {
+                id: CipherId::new(format!("cipher-{i:04}"))?,
+                organization_id: Some(OrgId::new(format!("org-{}", i % 4))?),
+                deleted_date: None,
+                name: Some(format!("service-{i:04}")),
+                notes: Some(format!("deterministic note {i}")),
+                folder_id: Some(FolderId::new(format!("folder-{}", i % 8))?),
+                collection_ids: vec![CollectionId::new(format!("collection-{}", i % 6))?],
+                fields: Some(vec![FieldData {
+                    name: Some("api-token".to_string()),
+                    value: Some(format!("token-{i:04}")),
+                    r#type: FieldType::Hidden,
                 }]),
-            })),
+                data: None,
+                cipher_data: Some(CipherData::Login(LoginData {
+                    username: Some(format!("user-{i}@example.com")),
+                    password: Some(format!("password-{i:04}")),
+                    totp: None,
+                    uris: Some(vec![UriData {
+                        uri: Some(format!("https://service-{i:04}.example.com/login")),
+                        r#match: None,
+                    }]),
+                })),
+            })
         })
         .collect()
 }
@@ -251,21 +253,21 @@ fn filter_and_search(ciphers: &[Cipher], collection_id: &str, search: &str) -> u
         .count()
 }
 
-fn export_env(outputs: &[CipherOutput]) -> String {
+fn export_env(outputs: &[CipherOutput]) -> Result<String, std::fmt::Error> {
     let mut env = String::new();
     for output in outputs {
         let prefix = output.name.to_uppercase().replace('-', "_");
         if let Some(username) = &output.username {
-            writeln!(env, "{prefix}_USERNAME={username}").unwrap();
+            writeln!(env, "{prefix}_USERNAME={username}")?;
         }
         if let Some(password) = &output.password {
-            writeln!(env, "{prefix}_PASSWORD={password}").unwrap();
+            writeln!(env, "{prefix}_PASSWORD={password}")?;
         }
         if let Some(uri) = &output.uri {
-            writeln!(env, "{prefix}_URI={uri}").unwrap();
+            writeln!(env, "{prefix}_URI={uri}")?;
         }
     }
-    env
+    Ok(env)
 }
 
 fn bench_command_parsing(c: &mut Criterion) {
@@ -273,10 +275,11 @@ fn bench_command_parsing(c: &mut Criterion) {
     c.bench_function("command parsing matrix", |b| {
         b.iter_batched(
             || (),
-            |()| {
+            |()| -> Result<(), argy::EarlyExit> {
                 for argv in &args {
-                    black_box(Cli::from_args(&["vaultwarden-cli"], &argv[1..]).unwrap());
+                    black_box(Cli::from_args(&["vaultwarden-cli"], &argv[1..])?);
                 }
+                Ok(())
             },
             BatchSize::SmallInput,
         );
@@ -285,7 +288,13 @@ fn bench_command_parsing(c: &mut Criterion) {
 
 fn bench_filtering_and_search(c: &mut Criterion) {
     for (name, count) in WORKLOADS {
-        let ciphers = fixture_ciphers(count);
+        let ciphers = match fixture_ciphers(count) {
+            Ok(ciphers) => ciphers,
+            Err(err) => {
+                eprintln!("skipping filter search {name}: invalid fixture ID: {err}");
+                continue;
+            }
+        };
         c.bench_function(&format!("filter search {name}"), |b| {
             b.iter(|| black_box(filter_and_search(&ciphers, "collection-3", "service-09")));
         });
@@ -295,15 +304,21 @@ fn bench_filtering_and_search(c: &mut Criterion) {
 fn bench_import_export(c: &mut Criterion) {
     for (name, count) in WORKLOADS {
         let sync_json = sync_json_fixture(count);
-        let ciphers = fixture_ciphers(count);
+        let ciphers = match fixture_ciphers(count) {
+            Ok(ciphers) => ciphers,
+            Err(err) => {
+                eprintln!("skipping import/export {name}: invalid fixture ID: {err}");
+                continue;
+            }
+        };
         let outputs = fixture_outputs(&ciphers);
 
         c.bench_function(&format!("import sync json {name}"), |b| {
-            b.iter(|| black_box(serde_json::from_str::<SyncResponse>(&sync_json).unwrap()));
+            b.iter(|| black_box(serde_json::from_str::<SyncResponse>(&sync_json)));
         });
 
         c.bench_function(&format!("export output json {name}"), |b| {
-            b.iter(|| black_box(serde_json::to_string(&outputs).unwrap()));
+            b.iter(|| black_box(serde_json::to_string(&outputs)));
         });
 
         c.bench_function(&format!("export env {name}"), |b| {

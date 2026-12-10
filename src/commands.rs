@@ -1790,8 +1790,8 @@ pub async fn interpolate(
     skip_missing: bool,
     opts: &CommandOptions,
 ) -> Result<()> {
-    static PLACEHOLDER_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\(\(([^\s()]+)\)\)").expect("valid regex"));
+    static PLACEHOLDER_RE: LazyLock<Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r"\(\(([^\s()]+)\)\)"));
     let api_ctx = load_api_context(opts.allow_insecure_http).await?;
     let input =
         fs::read_to_string(file).with_context(|| format!("Failed to read file '{file}'"))?;
@@ -1800,7 +1800,10 @@ pub async fn interpolate(
     let mut missing: Vec<String> = Vec::new();
     let mut unmatched_placeholders: Vec<String> = Vec::new();
 
-    let output = PLACEHOLDER_RE.replace_all(&input, |caps: &regex::Captures| {
+    let placeholder_re = PLACEHOLDER_RE
+        .as_ref()
+        .map_err(|err| anyhow::anyhow!("invalid placeholder regex: {err}"))?;
+    let output = placeholder_re.replace_all(&input, |caps: &regex::Captures| {
         let full_placeholder = &caps[0];
         let placeholder = &caps[1];
         match parse_placeholder(placeholder) {

@@ -35,11 +35,23 @@ thread_local! {
 
 const ALLOW_INSECURE_KEY_FILE_ENV: &str = "VAULTWARDEN_ALLOW_INSECURE_KEY_FILE";
 
+/// Lock the warning-capture mutex, recovering from poisoning.
+///
+/// Poisoning only occurs when a thread panics while holding the lock.  The
+/// captured buffer is a plain `Option<Vec<String>>` whose invariants survive
+/// such a panic, and warnings are best-effort diagnostics, so recovering the
+/// guard is preferable to panicking the CLI.
+fn warn_capture_guard() -> std::sync::MutexGuard<'static, Option<Vec<String>>> {
+    WARN_CAPTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Emit a warning.  In normal operation this prints to stderr.  While a
 /// [`WarnCapture`] guard is active the message is recorded in its buffer
 /// instead so that tests can assert on warning output.
 fn emit_warning(msg: &str) {
-    let mut guard = WARN_CAPTURE.lock().expect("WARN_CAPTURE poisoned");
+    let mut guard = warn_capture_guard();
     if let Some(ref mut buf) = *guard {
         buf.push(msg.to_string());
     } else {
@@ -57,12 +69,9 @@ fn emit_warning(msg: &str) {
 /// Because capture is process-wide (not thread-local), callers must ensure
 /// mutual exclusion — in tests, hold the `env_lock()` for the guard's
 /// lifetime so parallel tests cannot interfere.
-///
-/// # Panics
-///
-/// Panics if the warning capture mutex is poisoned.
+#[must_use]
 pub fn capture_warnings() -> WarnCapture {
-    *WARN_CAPTURE.lock().expect("WARN_CAPTURE poisoned") = Some(Vec::new());
+    *warn_capture_guard() = Some(Vec::new());
     WarnCapture { _private: () }
 }
 
@@ -74,14 +83,8 @@ pub struct WarnCapture {
 impl WarnCapture {
     /// Drain and return all warnings collected since capture was activated
     /// (or since the last `drain` call).
-    ///
-    /// # Panics
-    ///
-    /// Panics if the warning capture mutex is poisoned.
     pub fn drain(&self) -> Vec<String> {
-        WARN_CAPTURE
-            .lock()
-            .expect("WARN_CAPTURE poisoned")
+        warn_capture_guard()
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
@@ -90,7 +93,7 @@ impl WarnCapture {
 
 impl Drop for WarnCapture {
     fn drop(&mut self) {
-        *WARN_CAPTURE.lock().expect("WARN_CAPTURE poisoned") = None;
+        *warn_capture_guard() = None;
     }
 }
 
