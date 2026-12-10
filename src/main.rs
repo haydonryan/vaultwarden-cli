@@ -369,7 +369,12 @@ async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome
             if object.is_some() {
                 commands::list_items(r#type, search, org, collection, &opts).await
             } else {
-                commands::list(r#type, search, org, collection, json, &opts).await
+                let output_mode = if json {
+                    commands::ListOutputMode::Json
+                } else {
+                    commands::ListOutputMode::Plain
+                };
+                commands::list(r#type, search, org, collection, output_mode, &opts).await
             }
             .map(|()| commands::CommandOutcome::Success)
         }
@@ -488,7 +493,16 @@ async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome
             file,
             output,
             skip_missing,
-        }) => commands::interpolate(&file, output.as_deref(), skip_missing, &opts)
+        }) => commands::interpolate(
+            &file,
+            output.as_deref(),
+            if skip_missing {
+                commands::MissingPlaceholderPolicy::Skip
+            } else {
+                commands::MissingPlaceholderPolicy::Fail
+            },
+            &opts,
+        )
             .await
             .map(|()| commands::CommandOutcome::Success),
     }
@@ -518,6 +532,10 @@ mod tests {
     }
 
     impl TestEnv {
+        #[allow(
+            unsafe_code,
+            reason = "test-only env mutation is serialised by the ENV_LOCK guard"
+        )]
         fn new() -> Self {
             let guard = ENV_LOCK
                 .lock()
@@ -563,6 +581,10 @@ mod tests {
     }
 
     impl Drop for TestEnv {
+        #[allow(
+            unsafe_code,
+            reason = "test-only env mutation is serialised by the ENV_LOCK guard"
+        )]
         fn drop(&mut self) {
             // SAFETY: environment mutation is serialised by `ENV_LOCK`, and
             // this `TestEnv` still holds that guard during `drop`, so no

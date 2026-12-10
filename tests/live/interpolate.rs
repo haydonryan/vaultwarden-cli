@@ -2,7 +2,13 @@
 //! output modes, skip-missing, and error paths.
 //!
 //! Placeholder format: `((item-name.field))` — double-paren, NOT curly braces.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "live integration test fixtures use unwrap/expect/panic for setup"
+)]
 
 use crate::live_env::{
     FIXTURE_LOGIN_FIELD_API_KEY_VALUE, FIXTURE_LOGIN_FIELD_SECRET_VALUE, FIXTURE_LOGIN_NAME,

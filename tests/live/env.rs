@@ -7,7 +7,13 @@
 //!
 //! If either variable is absent every test module that calls
 //! `LiveTestEnv::maybe_create().await` will simply return early (skip).
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "live integration test fixtures use unwrap/expect/panic for setup"
+)]
 
 use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use anyhow::{Context, Result};

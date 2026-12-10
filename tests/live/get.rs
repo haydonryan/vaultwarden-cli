@@ -1,5 +1,11 @@
 //! Live tests: `get` and `get-uri` — all output formats, scopes, and error paths.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "live integration test fixtures use unwrap/expect/panic for setup"
+)]
 
 use crate::live_env::{
     FIXTURE_LOGIN_FIELD_API_KEY_NAME, FIXTURE_LOGIN_FIELD_API_KEY_VALUE, FIXTURE_LOGIN_NAME,

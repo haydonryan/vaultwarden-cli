@@ -1,5 +1,11 @@
 //! Live tests: `list` command — all filter/output combinations.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "live integration test fixtures use unwrap/expect/panic for setup"
+)]
 
 use crate::live_env::{
     FIXTURE_CARD_NAME, FIXTURE_LOGIN_NAME, FIXTURE_LOGIN_USERNAME, FIXTURE_LOGIN2_NAME,

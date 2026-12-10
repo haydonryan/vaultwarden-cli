@@ -1,3 +1,10 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration tests use unwrap/expect/panic for assertion setup"
+)]
+
 mod support;
 
 use support::TestContext;

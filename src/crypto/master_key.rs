@@ -82,7 +82,11 @@ impl KdfIterations {
 }
 
 impl Default for KdfIterations {
-    /// The Bitwarden standard default — 600 000 iterations.
+    /// The Bitwarden standard default — 600 000 iterations.
+    #[allow(
+        unsafe_code,
+        reason = "a compile-time nonzero constant avoids a redundant Option check"
+    )]
     fn default() -> Self {
         // SAFETY: 600_000 is a nonzero constant, satisfying
         // `NonZeroU32::new_unchecked`'s precondition.

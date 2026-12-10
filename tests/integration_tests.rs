@@ -1,4 +1,10 @@
-#![allow(clippy::let_underscore_must_use)]
+#![allow(
+    clippy::let_underscore_must_use,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration tests intentionally discard results and use unwrap/expect/panic for assertions"
+)]
 
 //! Integration tests for vaultwarden-cli
 //!

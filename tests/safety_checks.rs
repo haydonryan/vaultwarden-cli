@@ -9,6 +9,13 @@
 //! - Restricts permissions on interpolation output files
 //! - Configures request timeouts on the API client
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration tests use unwrap/expect/panic for assertion setup"
+)]
+
 mod support;
 
 use support::{TestContext, allow_insecure_key_file_fallback, env_lock};
@@ -281,9 +288,14 @@ mod server_url_validation {
     }
 
     #[test]
+    #[allow(
+        unsafe_code,
+        reason = "test-only env mutation is serialised by the env_lock guard"
+    )]
     fn rejects_http_server_url_by_default() {
         // Ensure no leftover env var from parallel tests
         let _guard = env_lock();
+        // SAFETY: environment mutation is serialised by the `env_lock` guard held above.
         unsafe { std::env::remove_var("VAULTWARDEN_ALLOW_HTTP") };
 
         // http:// should be rejected by default (secrets sent unencrypted)
@@ -307,11 +319,17 @@ mod server_url_validation {
     }
 
     #[test]
+    #[allow(
+        unsafe_code,
+        reason = "test-only env mutation is serialised by the env_lock guard"
+    )]
     fn accepts_http_server_url_with_env_var() {
         // http:// should be accepted when VAULTWARDEN_ALLOW_HTTP=1
         let _guard = env_lock();
+        // SAFETY: environment mutation is serialised by the `env_lock` guard held above.
         unsafe { std::env::set_var("VAULTWARDEN_ALLOW_HTTP", "1") };
         let result = ApiClient::new("http://vault.example.com");
+        // SAFETY: environment mutation is serialised by the `env_lock` guard held above.
         unsafe { std::env::remove_var("VAULTWARDEN_ALLOW_HTTP") };
         assert!(result.is_ok());
     }
@@ -370,8 +388,13 @@ mod mac_integrity_rejection {
     }
 
     #[test]
+    #[allow(
+        unsafe_code,
+        reason = "test-only env mutation is serialised by the env_lock guard"
+    )]
     fn allows_ciphertext_without_mac_with_env_var() {
         let _guard = env_lock();
+        // SAFETY: environment mutation is serialised by the `env_lock` guard held above.
         unsafe { std::env::set_var("VAULTWARDEN_ALLOW_INSECURE_MAC", "1") };
 
         let keys = CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]);
@@ -380,6 +403,7 @@ mod mac_integrity_rejection {
         // (will fail at AES decrypt since keys/data are garbage, but not at MAC check)
         let result = keys.decrypt("2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==");
 
+        // SAFETY: environment mutation is serialised by the `env_lock` guard held above.
         unsafe { std::env::remove_var("VAULTWARDEN_ALLOW_INSECURE_MAC") };
 
         assert!(result.is_err());

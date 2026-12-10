@@ -1,0 +1,11 @@
+# Drop-in clippy.toml for AI-assisted Rust projects (inspired by BeautifulRust)
+# Place at project/workspace root alongside Cargo.toml.
+
+# Ban raw boolean parameters; prefer descriptive two-variant enums.
+max-fn-params-bools = 0
+
+# Allow panic/print helpers inside #[cfg(test)] while keeping production strict.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true

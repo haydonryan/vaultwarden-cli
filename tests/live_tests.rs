@@ -2,7 +2,13 @@
 //!
 //! Gated by environment variables — see `live/env.rs` for details.
 //! Run via: `./scripts/test-live.sh`
-#![allow(unused_imports)]
+#![allow(
+    unused_imports,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "live integration test crate re-exports fixtures and uses unwrap/expect/panic for setup"
+)]
 
 // Shared live test environment (LiveTestEnv + fixture constants).
 #[path = "live/env.rs"]

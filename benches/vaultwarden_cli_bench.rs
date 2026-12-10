@@ -1,4 +1,10 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "benchmark fixtures use unwrap/expect/panic for setup"
+)]
 
 use argy::FromArgs;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};

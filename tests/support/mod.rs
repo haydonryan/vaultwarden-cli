@@ -1,4 +1,10 @@
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration test helpers use unwrap/expect/panic for assertion setup"
+)]
 
 use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use anyhow::{Context, Result};
@@ -54,9 +60,15 @@ impl TestContext {
     /// `TestContext::binary`, which avoid process-global mutation. This helper
     /// remains only for tests that must exercise environment-based discovery;
     /// callers must hold `env_lock()` for the full mutation window.
+    #[allow(
+        unsafe_code,
+        reason = "test helper mutates process env under the caller-held env_lock"
+    )]
     pub fn set_process_env(&self) {
         std::fs::create_dir_all(self.home_dir()).expect("create home dir");
         std::fs::create_dir_all(self.config_root()).expect("create config root");
+        // SAFETY: callers must hold `env_lock()` for the full mutation window,
+        // so no concurrent thread mutates process environment variables.
         unsafe {
             std::env::set_var("HOME", self.home_dir());
             std::env::set_var("XDG_CONFIG_HOME", self.config_root());
@@ -209,15 +221,27 @@ pub struct ScopedEnvVar {
 }
 
 impl ScopedEnvVar {
+    #[allow(
+        unsafe_code,
+        reason = "test helper mutates process env under the caller-held env_lock"
+    )]
     pub fn set(name: &'static str, value: &str) -> Self {
         let previous = std::env::var(name).ok();
+        // SAFETY: callers must hold `env_lock()` for the full mutation window,
+        // so no concurrent thread mutates process environment variables.
         unsafe { std::env::set_var(name, value) };
         Self { name, previous }
     }
 }
 
 impl Drop for ScopedEnvVar {
+    #[allow(
+        unsafe_code,
+        reason = "test helper restores process env under the caller-held env_lock"
+    )]
     fn drop(&mut self) {
+        // SAFETY: callers must hold `env_lock()` for the full mutation window,
+        // so no concurrent thread mutates process environment variables.
         unsafe {
             if let Some(value) = &self.previous {
                 std::env::set_var(self.name, value);
@@ -456,15 +480,11 @@ pub fn nested_login_cipher(
     }
 }
 
-pub fn field(name: &str, value: &str, hidden: bool) -> FieldData {
+pub fn field(name: &str, value: &str, field_type: FieldType) -> FieldData {
     FieldData {
         name: Some(name.to_string()),
         value: Some(value.to_string()),
-        r#type: if hidden {
-            FieldType::Hidden
-        } else {
-            FieldType::Text
-        },
+        r#type: field_type,
     }
 }
 

@@ -101,7 +101,7 @@ impl PlaintextJsonPolicy {
 
 /// Whether list output should be JSON or plain env-var names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum ListOutputMode {
+pub enum ListOutputMode {
     /// Emit pretty-printed JSON.
     Json,
     /// Emit plain env-var names.
@@ -114,6 +114,40 @@ impl ListOutputMode {
     #[must_use]
     const fn is_json(self) -> bool {
         matches!(self, Self::Json)
+    }
+}
+
+/// Whether a cipher field appears in decrypted output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldInclusion {
+    /// Include the field.
+    Include,
+    /// Omit the field.
+    Omit,
+}
+
+impl FieldInclusion {
+    /// Return whether the field is included.
+    #[must_use]
+    const fn is_included(self) -> bool {
+        matches!(self, Self::Include)
+    }
+}
+
+/// Whether ciphertext values are decrypted or preserved as empty placeholders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldDecryption {
+    /// Decrypt the ciphertext.
+    Decrypt,
+    /// Preserve presence without decrypting.
+    Preserve,
+}
+
+impl FieldDecryption {
+    /// Return whether ciphertext is decrypted.
+    #[must_use]
+    const fn is_decrypted(self) -> bool {
+        matches!(self, Self::Decrypt)
     }
 }
 
@@ -943,21 +977,17 @@ fn decrypt_cipher(cipher: &Cipher, keys: &CryptoKeys) -> Result<CipherOutput> {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "profile mirrors the server's independent cipher boolean flags"
-)]
 struct CipherDecryptionProfile {
-    username: bool,
-    password: bool,
-    uri: bool,
-    notes: bool,
-    field_names: bool,
-    field_values: bool,
-    ssh_public_key: bool,
-    ssh_private_key: bool,
-    ssh_fingerprint: bool,
-    decrypt_present_standard_values: bool,
+    username: FieldInclusion,
+    password: FieldInclusion,
+    uri: FieldInclusion,
+    notes: FieldInclusion,
+    field_names: FieldInclusion,
+    field_values: FieldDecryption,
+    ssh_public_key: FieldInclusion,
+    ssh_private_key: FieldInclusion,
+    ssh_fingerprint: FieldInclusion,
+    decrypt_present_standard_values: FieldDecryption,
     /// Private sentinel to prevent direct field construction.
     /// Use `CipherDecryptionProfile::full()`, `::run_env()`,
     /// `::list_env_names()`, or `::interpolation()` instead.
@@ -967,48 +997,48 @@ struct CipherDecryptionProfile {
 impl CipherDecryptionProfile {
     const fn full() -> Self {
         Self {
-            username: true,
-            password: true,
-            uri: true,
-            notes: true,
-            field_names: true,
-            field_values: true,
-            ssh_public_key: true,
-            ssh_private_key: true,
-            ssh_fingerprint: true,
-            decrypt_present_standard_values: true,
+            username: FieldInclusion::Include,
+            password: FieldInclusion::Include,
+            uri: FieldInclusion::Include,
+            notes: FieldInclusion::Include,
+            field_names: FieldInclusion::Include,
+            field_values: FieldDecryption::Decrypt,
+            ssh_public_key: FieldInclusion::Include,
+            ssh_private_key: FieldInclusion::Include,
+            ssh_fingerprint: FieldInclusion::Include,
+            decrypt_present_standard_values: FieldDecryption::Decrypt,
             _private: (),
         }
     }
 
     const fn run_env() -> Self {
         Self {
-            username: true,
-            password: true,
-            uri: true,
-            notes: false,
-            field_names: false,
-            field_values: false,
-            ssh_public_key: true,
-            ssh_private_key: true,
-            ssh_fingerprint: true,
-            decrypt_present_standard_values: true,
+            username: FieldInclusion::Include,
+            password: FieldInclusion::Include,
+            uri: FieldInclusion::Include,
+            notes: FieldInclusion::Omit,
+            field_names: FieldInclusion::Omit,
+            field_values: FieldDecryption::Preserve,
+            ssh_public_key: FieldInclusion::Include,
+            ssh_private_key: FieldInclusion::Include,
+            ssh_fingerprint: FieldInclusion::Include,
+            decrypt_present_standard_values: FieldDecryption::Decrypt,
             _private: (),
         }
     }
 
     const fn list_env_names() -> Self {
         Self {
-            username: true,
-            password: true,
-            uri: true,
-            notes: false,
-            field_names: true,
-            field_values: false,
-            ssh_public_key: true,
-            ssh_private_key: true,
-            ssh_fingerprint: true,
-            decrypt_present_standard_values: false,
+            username: FieldInclusion::Include,
+            password: FieldInclusion::Include,
+            uri: FieldInclusion::Include,
+            notes: FieldInclusion::Omit,
+            field_names: FieldInclusion::Include,
+            field_values: FieldDecryption::Preserve,
+            ssh_public_key: FieldInclusion::Include,
+            ssh_private_key: FieldInclusion::Include,
+            ssh_fingerprint: FieldInclusion::Include,
+            decrypt_present_standard_values: FieldDecryption::Preserve,
             _private: (),
         }
     }
@@ -1016,19 +1046,37 @@ impl CipherDecryptionProfile {
     const fn interpolation(component: &str) -> Self {
         let component = component.as_bytes();
         Self {
-            username: matches!(component, b"username"),
-            password: matches!(component, b"password"),
-            uri: matches!(component, b"uri"),
-            notes: matches!(component, b"notes" | b"note"),
-            field_names: true,
-            field_values: true,
-            ssh_public_key: matches!(component, b"ssh_public_key" | b"public_key" | b"publickey"),
-            ssh_private_key: matches!(
-                component,
-                b"ssh_private_key" | b"private_key" | b"privatekey"
-            ),
-            ssh_fingerprint: matches!(component, b"ssh_fingerprint" | b"fingerprint"),
-            decrypt_present_standard_values: true,
+            username: match component {
+                b"username" => FieldInclusion::Include,
+                _ => FieldInclusion::Omit,
+            },
+            password: match component {
+                b"password" => FieldInclusion::Include,
+                _ => FieldInclusion::Omit,
+            },
+            uri: match component {
+                b"uri" => FieldInclusion::Include,
+                _ => FieldInclusion::Omit,
+            },
+            notes: match component {
+                b"notes" | b"note" => FieldInclusion::Include,
+                _ => FieldInclusion::Omit,
+            },
+            field_names: FieldInclusion::Include,
+            field_values: FieldDecryption::Decrypt,
+            ssh_public_key: match component {
+                b"ssh_public_key" | b"public_key" | b"publickey" => FieldInclusion::Include,
+                _ => FieldInclusion::Omit,
+            },
+            ssh_private_key: match component {
+                b"ssh_private_key" | b"private_key" | b"privatekey" => FieldInclusion::Include,
+                _ => FieldInclusion::Omit,
+            },
+            ssh_fingerprint: match component {
+                b"ssh_fingerprint" | b"fingerprint" => FieldInclusion::Include,
+                _ => FieldInclusion::Omit,
+            },
+            decrypt_present_standard_values: FieldDecryption::Decrypt,
             _private: (),
         }
     }
@@ -1037,13 +1085,13 @@ impl CipherDecryptionProfile {
 fn decrypt_optional_cipher_value(
     keys: &CryptoKeys,
     encrypted: Option<&str>,
-    should_include: bool,
-    should_decrypt: bool,
+    inclusion: FieldInclusion,
+    decryption: FieldDecryption,
 ) -> Result<Option<String>> {
-    if !should_include {
+    if !inclusion.is_included() {
         return Ok(None);
     }
-    if should_decrypt {
+    if decryption.is_decrypted() {
         try_decrypt(keys, encrypted)
     } else {
         Ok(encrypted.map(|_| String::new()))
@@ -1055,13 +1103,13 @@ fn decrypt_optional_cipher_subfield(
     encrypted: Option<&str>,
     cipher_id: &str,
     field_name: &str,
-    should_include: bool,
-    should_decrypt: bool,
+    inclusion: FieldInclusion,
+    decryption: FieldDecryption,
 ) -> Result<Option<String>> {
-    if !should_include {
+    if !inclusion.is_included() {
         return Ok(None);
     }
-    if should_decrypt {
+    if decryption.is_decrypted() {
         try_decrypt_cipher_subfield(keys, encrypted, cipher_id, field_name)
     } else {
         Ok(encrypted.map(|_| String::new()))
@@ -1105,7 +1153,7 @@ fn decrypt_cipher_with_profile(
         profile.decrypt_present_standard_values,
     )?;
 
-    let decrypted_fields = if profile.field_names {
+    let decrypted_fields = if profile.field_names.is_included() {
         cipher
             .get_fields()
             .map(|fields| {
@@ -1127,7 +1175,7 @@ fn decrypt_cipher_with_profile(
                             .value
                             .as_ref()
                             .map(|encrypted_value| {
-                                if !profile.field_values {
+                                if !profile.field_values.is_decrypted() {
                                     return Ok(String::new());
                                 }
                                 keys.decrypt_to_string(encrypted_value).with_context(|| {
@@ -1277,6 +1325,23 @@ fn output_matches_search(output: &CipherOutput, search_lower: &str) -> bool {
             .is_some_and(|f| f.to_lowercase().contains(search_lower))
 }
 
+/// Whether an empty JSON array should be emitted when no items match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmptyJsonArrayPolicy {
+    /// Print `[]` when no items match.
+    Emit,
+    /// Print the plain-text empty result.
+    Suppress,
+}
+
+impl EmptyJsonArrayPolicy {
+    /// Return whether an empty JSON array is emitted.
+    #[must_use]
+    const fn is_emit(self) -> bool {
+        matches!(self, Self::Emit)
+    }
+}
+
 /// List cipher items matching the given filters.
 ///
 /// # Errors
@@ -1288,7 +1353,7 @@ pub async fn list(
     search: Option<String>,
     org_filter: Option<String>,
     collection_filter: Option<String>,
-    json_output: bool,
+    output_mode: ListOutputMode,
     opts: &CommandOptions,
 ) -> Result<()> {
     list_with_json_empty_array(
@@ -1296,8 +1361,8 @@ pub async fn list(
         search,
         org_filter,
         collection_filter,
-        json_output,
-        false,
+        output_mode,
+        EmptyJsonArrayPolicy::Suppress,
         opts,
     )
     .await
@@ -1321,8 +1386,8 @@ pub async fn list_items(
         search,
         org_filter,
         collection_filter,
-        true,
-        true,
+        ListOutputMode::Json,
+        EmptyJsonArrayPolicy::Emit,
         opts,
     )
     .await
@@ -1333,8 +1398,8 @@ async fn list_with_json_empty_array(
     search: Option<String>,
     org_filter: Option<String>,
     collection_filter: Option<String>,
-    json_output: bool,
-    json_empty_array: bool,
+    output_mode: ListOutputMode,
+    empty_json_array: EmptyJsonArrayPolicy,
     opts: &CommandOptions,
 ) -> Result<()> {
     let ctx = load_sync_context(opts.allow_insecure_http).await?;
@@ -1398,7 +1463,7 @@ async fn list_with_json_empty_array(
             }
         };
 
-        let profile = if json_output || search_lower.is_some() {
+        let profile = if output_mode.is_json() || search_lower.is_some() {
             CipherDecryptionProfile::full()
         } else {
             CipherDecryptionProfile::list_env_names()
@@ -1419,7 +1484,7 @@ async fn list_with_json_empty_array(
     }
 
     if outputs.is_empty() {
-        if json_empty_array {
+        if empty_json_array.is_emit() {
             ensure_plaintext_json_allowed(opts)?;
             println!("[]");
             return Ok(());
@@ -1428,16 +1493,11 @@ async fn list_with_json_empty_array(
         return Ok(());
     }
 
-    if json_output {
+    if output_mode.is_json() {
         ensure_plaintext_json_allowed(opts)?;
     }
 
-    let mode = if json_output {
-        ListOutputMode::Json
-    } else {
-        ListOutputMode::Plain
-    };
-    for line in format_list_output(&outputs, mode)? {
+    for line in format_list_output(&outputs, output_mode)? {
         println!("{line}");
     }
 
@@ -1698,16 +1758,34 @@ fn resolve_component(output: &CipherOutput, component: &str) -> Result<String> {
     }
 }
 
+/// How unresolved interpolation placeholders are handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MissingPlaceholderPolicy {
+    /// Leave unmatched placeholders unchanged and warn.
+    Skip,
+    /// Fail interpolation when any placeholder is unresolved.
+    #[default]
+    Fail,
+}
+
+impl MissingPlaceholderPolicy {
+    /// Return whether missing placeholders are skipped.
+    #[must_use]
+    pub const fn is_skip(self) -> bool {
+        matches!(self, Self::Skip)
+    }
+}
+
 fn track_missing_placeholder(
     placeholder: &str,
     error: &str,
     full: &str,
-    skip_missing: bool,
+    policy: MissingPlaceholderPolicy,
     missing: &mut Vec<String>,
     unmatched: &mut Vec<String>,
 ) -> String {
     unmatched.push(full.to_string());
-    if !skip_missing {
+    if !policy.is_skip() {
         missing.push(format!("{placeholder}: {error}"));
     }
     full.to_string()
@@ -1787,7 +1865,7 @@ fn resolve_interpolation_placeholder(
 pub async fn interpolate(
     file: &str,
     output_file: Option<&str>,
-    skip_missing: bool,
+    policy: MissingPlaceholderPolicy,
     opts: &CommandOptions,
 ) -> Result<()> {
     static PLACEHOLDER_RE: LazyLock<Result<Regex, regex::Error>> =
@@ -1820,7 +1898,7 @@ pub async fn interpolate(
                         placeholder,
                         &err.to_string(),
                         full_placeholder,
-                        skip_missing,
+                        policy,
                         &mut missing,
                         &mut unmatched_placeholders,
                     ),
@@ -1830,18 +1908,18 @@ pub async fn interpolate(
                 placeholder,
                 &err.to_string(),
                 full_placeholder,
-                skip_missing,
+                policy,
                 &mut missing,
                 &mut unmatched_placeholders,
             ),
         }
     });
 
-    if !skip_missing && !missing.is_empty() {
+    if !policy.is_skip() && !missing.is_empty() {
         anyhow::bail!("Interpolation failed:\n{}", missing.join("\n"));
     }
 
-    if skip_missing
+    if policy.is_skip()
         && let Some(warning) = format_unmatched_placeholder_warning(&unmatched_placeholders)
     {
         eprintln!("{warning}");
@@ -2223,7 +2301,15 @@ pub async fn run_with_secrets(options: RunOptions<'_>) -> Result<CommandOutcome>
             }
         }
         if all_items_found_by_id {
-            return run_with_decrypted_outputs(outputs, info_only, command);
+            return run_with_decrypted_outputs(
+                outputs,
+                if info_only {
+                    RunOutputMode::InfoOnly
+                } else {
+                    RunOutputMode::Inject
+                },
+                command,
+            );
         }
     }
 
@@ -2356,12 +2442,37 @@ pub async fn run_with_secrets(options: RunOptions<'_>) -> Result<CommandOutcome>
         outputs
     };
 
-    run_with_decrypted_outputs(outputs, info_only, command)
+    run_with_decrypted_outputs(
+        outputs,
+        if info_only {
+            RunOutputMode::InfoOnly
+        } else {
+            RunOutputMode::Inject
+        },
+        command,
+    )
+}
+
+/// Whether decrypted outputs are printed for inspection or injected into a child command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunOutputMode {
+    /// Print environment variable names only.
+    InfoOnly,
+    /// Inject values into the child command.
+    Inject,
+}
+
+impl RunOutputMode {
+    /// Return whether only variable names are printed.
+    #[must_use]
+    const fn is_info_only(self) -> bool {
+        matches!(self, Self::InfoOnly)
+    }
 }
 
 fn run_with_decrypted_outputs(
     outputs: Vec<CipherOutput>,
-    info_only: bool,
+    output_mode: RunOutputMode,
     command: &[String],
 ) -> Result<CommandOutcome> {
     // Build environment variables from the ciphers, tracking each variable's
@@ -2393,7 +2504,7 @@ fn run_with_decrypted_outputs(
     }
 
     // If --info flag, just print variable names
-    if info_only {
+    if output_mode.is_info_only() {
         println!("Environment variables that would be injected:");
         for (name, _) in &env_vars {
             println!("  {name}");
@@ -4939,7 +5050,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 None,
-                false,
+                MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -4969,7 +5080,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 Some(output_path.to_str().unwrap()),
-                false,
+                MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5001,7 +5112,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 None,
-                false,
+                MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5037,7 +5148,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 Some(output_path.to_str().unwrap()),
-                true,
+                MissingPlaceholderPolicy::Skip,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5070,7 +5181,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 None,
-                false,
+                MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5105,7 +5216,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 None,
-                false,
+                MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5139,7 +5250,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 Some(output_path.to_str().unwrap()),
-                false,
+                MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5190,7 +5301,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 Some(output_path.to_str().unwrap()),
-                false,
+                MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5224,7 +5335,7 @@ mod tests {
             let result = interpolate(
                 input_path.to_str().unwrap(),
                 Some(output_path.to_str().unwrap()),
-                true,
+                MissingPlaceholderPolicy::Skip,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5363,7 +5474,7 @@ mod tests {
                 None,
                 None,
                 None,
-                false,
+                ListOutputMode::Plain,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5427,7 +5538,7 @@ mod tests {
                 None,
                 None,
                 None,
-                false,
+                ListOutputMode::Plain,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5491,7 +5602,7 @@ mod tests {
                 Some("hub".to_string()),
                 None,
                 None,
-                false,
+                ListOutputMode::Plain,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5554,7 +5665,7 @@ mod tests {
                 None,
                 None,
                 None,
-                false,
+                ListOutputMode::Plain,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -5606,7 +5717,7 @@ mod tests {
                 None,
                 None,
                 None,
-                false,
+                ListOutputMode::Plain,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
@@ -7685,7 +7796,7 @@ mod tests {
                 ssh_fingerprint: None,
             };
 
-            let result = run_with_decrypted_outputs(vec![output], true, &[]);
+            let result = run_with_decrypted_outputs(vec![output], RunOutputMode::InfoOnly, &[]);
             assert!(result.is_ok());
             assert_eq!(result.unwrap().exit_code(), 0);
         }
@@ -7706,7 +7817,8 @@ mod tests {
                 ssh_fingerprint: None,
             };
 
-            let err = run_with_decrypted_outputs(vec![output], false, &[]).unwrap_err();
+            let err =
+                run_with_decrypted_outputs(vec![output], RunOutputMode::Inject, &[]).unwrap_err();
             assert!(err.to_string().contains("No command specified"));
         }
 
@@ -7726,7 +7838,7 @@ mod tests {
                 ssh_fingerprint: None,
             };
 
-            let result = run_with_decrypted_outputs(vec![output], true, &[]);
+            let result = run_with_decrypted_outputs(vec![output], RunOutputMode::InfoOnly, &[]);
             assert!(result.is_ok());
         }
 
@@ -7758,7 +7870,7 @@ mod tests {
             let a = login_output("My App", Some("secret-a"), None);
             let b = login_output("my_app", Some("secret-b"), None);
 
-            let err = run_with_decrypted_outputs(vec![a, b], true, &[])
+            let err = run_with_decrypted_outputs(vec![a, b], RunOutputMode::InfoOnly, &[])
                 .unwrap_err()
                 .to_string();
 
@@ -7783,7 +7895,7 @@ mod tests {
                 }]),
             );
 
-            let err = run_with_decrypted_outputs(vec![output], true, &[])
+            let err = run_with_decrypted_outputs(vec![output], RunOutputMode::InfoOnly, &[])
                 .unwrap_err()
                 .to_string();
 
@@ -7799,7 +7911,7 @@ mod tests {
             let a = login_output("My App", Some("secret-a"), None);
             let b = login_output("Other App", Some("secret-b"), None);
 
-            let result = run_with_decrypted_outputs(vec![a, b], true, &[]);
+            let result = run_with_decrypted_outputs(vec![a, b], RunOutputMode::InfoOnly, &[]);
             assert!(result.is_ok());
         }
     }
