@@ -24,9 +24,27 @@ use crate::crypto::stretched_keys::StretchedKeys;
 static ALLOW_INSECURE_MAC: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Policy for MAC integrity verification bypass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InsecureMacPolicy {
+    /// Permit decryption without MAC verification.
+    Allow,
+    /// Require MAC verification.
+    #[default]
+    Deny,
+}
+
+impl InsecureMacPolicy {
+    /// Return whether MAC verification bypass is permitted.
+    #[must_use]
+    pub const fn is_allowed(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
 /// Set the process‑wide `allow_insecure_mac` flag.
-pub fn set_allow_insecure_mac(allow: bool) {
-    ALLOW_INSECURE_MAC.store(allow, std::sync::atomic::Ordering::Relaxed);
+pub fn set_allow_insecure_mac(policy: InsecureMacPolicy) {
+    ALLOW_INSECURE_MAC.store(policy.is_allowed(), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Read the process‑wide `allow_insecure_mac` flag.

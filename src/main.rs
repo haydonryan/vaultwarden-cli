@@ -1,5 +1,7 @@
 use argy::{FromArgValue, FromArgs};
-use vaultwarden_cli::commands::{self, OutputFormat};
+use vaultwarden_cli::api::HttpPolicy;
+use vaultwarden_cli::commands::{self, OutputFormat, PlaintextJsonPolicy};
+use vaultwarden_cli::crypto::InsecureMacPolicy;
 
 type Result<T> = std::result::Result<T, anyhow::Error>;
 
@@ -241,13 +243,23 @@ enum ListObject {
     Items,
 }
 
-const fn effective_format(format: OutputFormat, username: bool, password: bool) -> OutputFormat {
-    if username {
-        OutputFormat::Username
-    } else if password {
-        OutputFormat::Value
-    } else {
-        format
+/// A CLI shorthand overriding the requested output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormatOverride {
+    /// `--username` shorthand.
+    Username,
+    /// `--password` shorthand.
+    Password,
+}
+
+const fn effective_format(
+    format: OutputFormat,
+    override_field: Option<FormatOverride>,
+) -> OutputFormat {
+    match override_field {
+        Some(FormatOverride::Username) => OutputFormat::Username,
+        Some(FormatOverride::Password) => OutputFormat::Value,
+        None => format,
     }
 }
 
@@ -309,9 +321,24 @@ fn split_run_trailing(item: &[String], run_args: &[&str]) -> (Vec<String>, Vec<S
 #[allow(clippy::too_many_lines)]
 async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome> {
     // Propagate global security flags to library code
-    vaultwarden_cli::crypto::set_allow_insecure_mac(cli.allow_insecure_mac);
+    let mac_policy = if cli.allow_insecure_mac {
+        InsecureMacPolicy::Allow
+    } else {
+        InsecureMacPolicy::Deny
+    };
+    vaultwarden_cli::crypto::set_allow_insecure_mac(mac_policy);
 
-    let opts = commands::CommandOptions::for_cli(cli.allow_insecure_http, cli.allow_plaintext_json);
+    let http_policy = if cli.allow_insecure_http {
+        HttpPolicy::AllowInsecure
+    } else {
+        HttpPolicy::RequireHttps
+    };
+    let json_policy = if cli.allow_plaintext_json {
+        PlaintextJsonPolicy::Allow
+    } else {
+        PlaintextJsonPolicy::Deny
+    };
+    let opts = commands::CommandOptions::for_cli(http_policy, json_policy);
 
     match cli.command {
         Commands::Login(LoginCommand {
@@ -368,9 +395,16 @@ async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome
                 }
                 commands::get_totp(&query, &opts).await
             } else {
+                let format_override = if username {
+                    Some(FormatOverride::Username)
+                } else if password {
+                    Some(FormatOverride::Password)
+                } else {
+                    None
+                };
                 commands::get(
                     &item,
-                    effective_format(format, username, password),
+                    effective_format(format, format_override),
                     org,
                     collection,
                     &opts,
@@ -386,14 +420,23 @@ async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome
             password,
             org,
             collection,
-        }) => commands::get_by_uri(
-            &uri,
-            effective_format(format, username, password),
-            org,
-            collection,
-            &opts,
-        )
-        .await
+        }) => {
+            let format_override = if username {
+                Some(FormatOverride::Username)
+            } else if password {
+                Some(FormatOverride::Password)
+            } else {
+                None
+            };
+            commands::get_by_uri(
+                &uri,
+                effective_format(format, format_override),
+                org,
+                collection,
+                &opts,
+            )
+            .await
+        }
         .map(|()| commands::CommandOutcome::Success),
         Commands::Run(RunCommand {
             name,
@@ -554,7 +597,7 @@ mod tests {
     #[test]
     fn test_effective_format_username_override() {
         assert_eq!(
-            effective_format(OutputFormat::Json, true, false),
+            effective_format(OutputFormat::Json, Some(FormatOverride::Username)),
             OutputFormat::Username
         );
     }
@@ -562,19 +605,16 @@ mod tests {
     #[test]
     fn test_effective_format_password_override() {
         assert_eq!(
-            effective_format(OutputFormat::Json, false, true),
+            effective_format(OutputFormat::Json, Some(FormatOverride::Password)),
             OutputFormat::Value
         );
     }
 
     #[test]
     fn test_effective_format_no_override() {
+        assert_eq!(effective_format(OutputFormat::Env, None), OutputFormat::Env);
         assert_eq!(
-            effective_format(OutputFormat::Env, false, false),
-            OutputFormat::Env
-        );
-        assert_eq!(
-            effective_format(OutputFormat::Json, false, false),
+            effective_format(OutputFormat::Json, None),
             OutputFormat::Json
         );
     }
@@ -786,13 +826,13 @@ mod tests {
     #[tokio::test]
     async fn test_run_cli_sets_insecure_mac_library_state() {
         let _env = TestEnv::new();
-        vaultwarden_cli::crypto::set_allow_insecure_mac(false);
+        vaultwarden_cli::crypto::set_allow_insecure_mac(InsecureMacPolicy::Deny);
         let (cli, raw) = parse_cli(&["--allow-insecure-mac", "status"]);
 
         run_cli(cli, &raw).await.unwrap();
 
         assert!(vaultwarden_cli::crypto::allow_insecure_mac());
-        vaultwarden_cli::crypto::set_allow_insecure_mac(false);
+        vaultwarden_cli::crypto::set_allow_insecure_mac(InsecureMacPolicy::Deny);
     }
 
     #[test]
@@ -802,10 +842,19 @@ mod tests {
             &["--allow-plaintext-json", "list", "--json"],
         )
         .expect("parse cli");
-        let opts =
-            commands::CommandOptions::for_cli(cli.allow_insecure_http, cli.allow_plaintext_json);
+        let http_policy = if cli.allow_insecure_http {
+            HttpPolicy::AllowInsecure
+        } else {
+            HttpPolicy::RequireHttps
+        };
+        let json_policy = if cli.allow_plaintext_json {
+            PlaintextJsonPolicy::Allow
+        } else {
+            PlaintextJsonPolicy::Deny
+        };
+        let opts = commands::CommandOptions::for_cli(http_policy, json_policy);
 
-        assert!(opts.allow_plaintext_json);
+        assert!(opts.allow_plaintext_json.is_allowed());
     }
 
     #[test]

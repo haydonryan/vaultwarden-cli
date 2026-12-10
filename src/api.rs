@@ -103,6 +103,24 @@ pub struct ApiClient {
     base_url: String,
 }
 
+/// Policy for insecure `http://` server URLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HttpPolicy {
+    /// Permit `http://` URLs (secrets sent unencrypted).
+    AllowInsecure,
+    /// Require `https://` URLs.
+    #[default]
+    RequireHttps,
+}
+
+impl HttpPolicy {
+    /// Return whether insecure HTTP URLs are permitted.
+    #[must_use]
+    pub const fn allows_insecure_http(self) -> bool {
+        matches!(self, Self::AllowInsecure)
+    }
+}
+
 impl ApiClient {
     /// Create a new API client with default security flags.
     ///
@@ -112,13 +130,14 @@ impl ApiClient {
     /// `http://`, if an insecure `http://` URL is rejected, or if the HTTP
     /// client cannot be built.
     pub fn new(base_url: &str) -> Result<Self> {
-        Self::new_with_flags(base_url, false)
+        Self::new_with_flags(base_url, HttpPolicy::RequireHttps)
     }
 
     /// Create a new API client with explicit security flags.
     ///
-    /// `allow_insecure_http`: if true, permit http:// URLs (CLI flag overrides env var).
-    /// If false, falls back to the `VAULTWARDEN_ALLOW_HTTP` env var.
+    /// `http_policy`: [`HttpPolicy::AllowInsecure`] permits http:// URLs (CLI
+    /// flag overrides env var). [`HttpPolicy::RequireHttps`] falls back to the
+    /// `VAULTWARDEN_ALLOW_HTTP` env var.
     ///
     /// # Errors
     ///
@@ -127,7 +146,7 @@ impl ApiClient {
     /// `--allow-insecure-http` flag or `VAULTWARDEN_ALLOW_HTTP=1`, or if the
     /// HTTP client cannot be built (including an invalid `CARGO_PKG_VERSION`
     /// header value).
-    pub fn new_with_flags(base_url: &str, allow_insecure_http: bool) -> Result<Self> {
+    pub fn new_with_flags(base_url: &str, http_policy: HttpPolicy) -> Result<Self> {
         crate::install_rustls_crypto_provider();
 
         // Validate server URL scheme to prevent SSRF and credential leakage
@@ -139,7 +158,7 @@ impl ApiClient {
         }
         if trimmed.starts_with("http://") {
             // CLI flag takes precedence; fall back to env var
-            let allow_http = allow_insecure_http
+            let allow_http = http_policy.allows_insecure_http()
                 || std::env::var("VAULTWARDEN_ALLOW_HTTP")
                     .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
             if !allow_http {
@@ -207,9 +226,9 @@ impl ApiClient {
     /// Returns an error if no server is configured, or if
     /// [`ApiClient::new_with_flags`] fails (e.g. an invalid or rejected server
     /// URL, or an HTTP client build failure).
-    pub fn from_config_with_flags(config: &Config, allow_insecure_http: bool) -> Result<Self> {
+    pub fn from_config_with_flags(config: &Config, http_policy: HttpPolicy) -> Result<Self> {
         let server = config.get_server().context("No server configured")?;
-        Self::new_with_flags(server, allow_insecure_http)
+        Self::new_with_flags(server, http_policy)
     }
 
     /// Log in using the `OAuth2` client-credentials token endpoint.
@@ -479,7 +498,7 @@ mod tests {
 
     fn client_for(server: &MockServer) -> ApiClient {
         // wiremock serves plain http; allow_insecure_http permits it for the client.
-        ApiClient::new_with_flags(&server.uri(), true).unwrap()
+        ApiClient::new_with_flags(&server.uri(), HttpPolicy::AllowInsecure).unwrap()
     }
 
     #[tokio::test]

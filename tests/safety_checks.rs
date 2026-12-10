@@ -240,7 +240,7 @@ mod key_zeroization {
 
 mod server_url_validation {
     use super::env_lock;
-    use vaultwarden_cli::api::ApiClient;
+    use vaultwarden_cli::api::{ApiClient, HttpPolicy};
 
     #[test]
     fn rejects_ftp_url_scheme() {
@@ -301,7 +301,8 @@ mod server_url_validation {
     #[test]
     fn accepts_http_server_url_with_explicit_flag() {
         // http:// should be accepted when explicitly allowed via flag
-        let result = ApiClient::new_with_flags("http://vault.example.com", true);
+        let result =
+            ApiClient::new_with_flags("http://vault.example.com", HttpPolicy::AllowInsecure);
         assert!(result.is_ok());
     }
 
@@ -345,14 +346,14 @@ mod api_client_timeouts {
 
 mod mac_integrity_rejection {
     use super::env_lock;
-    use vaultwarden_cli::crypto::CryptoKeys;
+    use vaultwarden_cli::crypto::{CryptoKeys, InsecureMacPolicy};
 
     #[test]
     fn rejects_ciphertext_without_mac_by_default() {
         // Hold the lock so mutations to the process-wide flag are serialised.
         let _guard = env_lock();
         // Ensure the global flag is reset (tests run in parallel)
-        vaultwarden_cli::crypto::set_allow_insecure_mac(false);
+        vaultwarden_cli::crypto::set_allow_insecure_mac(InsecureMacPolicy::Deny);
 
         // Create valid keys
         let keys = CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]);
@@ -394,7 +395,7 @@ mod mac_integrity_rejection {
         // Hold the lock so mutations to the process-wide flag are serialised.
         let _guard = env_lock();
         // Set the global flag
-        vaultwarden_cli::crypto::set_allow_insecure_mac(true);
+        vaultwarden_cli::crypto::set_allow_insecure_mac(InsecureMacPolicy::Allow);
 
         let keys = CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]);
 
@@ -402,7 +403,7 @@ mod mac_integrity_rejection {
         let result = keys.decrypt("2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==");
 
         // Reset the global flag
-        vaultwarden_cli::crypto::set_allow_insecure_mac(false);
+        vaultwarden_cli::crypto::set_allow_insecure_mac(InsecureMacPolicy::Deny);
 
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();

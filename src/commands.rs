@@ -29,7 +29,7 @@ fn token_expiry_from_lifetime(now: i64, expires_in: i64) -> Result<i64> {
         .context("Server returned invalid token lifetime: expires_in is too large")
 }
 
-use crate::api::ApiClient;
+use crate::api::{ApiClient, HttpPolicy};
 use crate::config::{
     self, Config, KeyPersistenceOutcome, LoggedInLocked, LoggedInUnlocked, LoggedOut, Session,
 };
@@ -75,22 +75,58 @@ fn acquire_token_refresh_lock_blocking(path: std::path::PathBuf) -> Result<Token
     Ok(TokenRefreshLock { file })
 }
 
+/// Policy for plaintext JSON output when stdout is not a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaintextJsonPolicy {
+    /// Permit plaintext JSON output.
+    Allow,
+    /// Reject plaintext JSON output unless stdout is a terminal.
+    #[default]
+    Deny,
+}
+
+impl PlaintextJsonPolicy {
+    /// Return whether plaintext JSON output is permitted.
+    #[must_use]
+    pub const fn is_allowed(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
+/// Whether list output should be JSON or plain env-var names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ListOutputMode {
+    /// Emit pretty-printed JSON.
+    Json,
+    /// Emit plain env-var names.
+    #[default]
+    Plain,
+}
+
+impl ListOutputMode {
+    /// Return whether JSON output is requested.
+    #[must_use]
+    const fn is_json(self) -> bool {
+        matches!(self, Self::Json)
+    }
+}
+
 /// Options controlling connection behaviour for commands that talk to Vaultwarden.
 ///
 /// The [`Default`] implementation preserves the original secure-only behaviour
 /// (HTTPS required). Callers that only need to set one field can use struct-update
-/// syntax: `CommandOptions { allow_insecure_http: true, ..Default::default() }`.
+/// syntax: `CommandOptions { allow_insecure_http: HttpPolicy::AllowInsecure, ..Default::default() }`.
 #[derive(Debug, Default, Clone)]
 pub struct CommandOptions {
     /// Permit `http://` server URLs. Has the same effect as
     /// `VAULTWARDEN_ALLOW_HTTP=1` but takes precedence over it.
-    /// Defaults to `false`.
-    pub allow_insecure_http: bool,
+    /// Defaults to [`HttpPolicy::RequireHttps`].
+    pub allow_insecure_http: HttpPolicy,
 
     /// Permit plaintext JSON output when stdout is not a terminal.
     /// JSON output includes decrypted secret fields and is otherwise rejected
     /// for non-interactive stdout to avoid accidental capture.
-    pub allow_plaintext_json: bool,
+    pub allow_plaintext_json: PlaintextJsonPolicy,
 
     /// Whether stdout should be treated as an interactive terminal for
     /// plaintext JSON output policy.
@@ -136,17 +172,17 @@ impl std::fmt::Display for OutputFormat {
 
 impl CommandOptions {
     #[must_use]
-    pub fn for_cli(allow_insecure_http: bool, allow_plaintext_json: bool) -> Self {
+    pub fn for_cli(http_policy: HttpPolicy, plaintext_json_policy: PlaintextJsonPolicy) -> Self {
         Self {
-            allow_insecure_http,
-            allow_plaintext_json,
+            allow_insecure_http: http_policy,
+            allow_plaintext_json: plaintext_json_policy,
             json_stdout_is_terminal: io::stdout().is_terminal(),
         }
     }
 }
 
 fn ensure_plaintext_json_allowed(opts: &CommandOptions) -> Result<()> {
-    if opts.allow_plaintext_json || opts.json_stdout_is_terminal {
+    if opts.allow_plaintext_json.is_allowed() || opts.json_stdout_is_terminal {
         return Ok(());
     }
 
@@ -417,7 +453,7 @@ pub fn status() -> Result<()> {
     Ok(())
 }
 
-async fn ensure_valid_token(config: &mut Config, allow_insecure_http: bool) -> Result<String> {
+async fn ensure_valid_token(config: &mut Config, http_policy: HttpPolicy) -> Result<String> {
     if !token_needs_refresh(config)? {
         return config
             .access_token
@@ -439,7 +475,7 @@ async fn ensure_valid_token(config: &mut Config, allow_insecure_http: bool) -> R
         .refresh_token
         .clone()
         .context("Token expired. Please login again.")?;
-    let api = ApiClient::from_config_with_flags(config, allow_insecure_http)?;
+    let api = ApiClient::from_config_with_flags(config, http_policy)?;
     let token_response = api
         .refresh_token(&refresh_token)
         .await
@@ -472,12 +508,12 @@ struct ApiContext {
     api: ApiClient,
 }
 
-async fn load_api_context(allow_insecure_http: bool) -> Result<ApiContext> {
+async fn load_api_context(http_policy: HttpPolicy) -> Result<ApiContext> {
     let session = Config::load_session()?;
     let unlocked = session.require_unlocked()?;
     let mut config = unlocked.config;
-    let access_token = ensure_valid_token(&mut config, allow_insecure_http).await?;
-    let api = ApiClient::from_config_with_flags(&config, allow_insecure_http)?;
+    let access_token = ensure_valid_token(&mut config, http_policy).await?;
+    let api = ApiClient::from_config_with_flags(&config, http_policy)?;
     Ok(ApiContext {
         config,
         access_token,
@@ -485,8 +521,8 @@ async fn load_api_context(allow_insecure_http: bool) -> Result<ApiContext> {
     })
 }
 
-async fn load_sync_context(allow_insecure_http: bool) -> Result<SyncContext> {
-    let ctx = load_api_context(allow_insecure_http).await?;
+async fn load_sync_context(http_policy: HttpPolicy) -> Result<SyncContext> {
+    let ctx = load_api_context(http_policy).await?;
     let sync_response = ctx.api.sync(&ctx.access_token).await?;
     Ok(SyncContext {
         config: ctx.config,
@@ -1378,15 +1414,20 @@ async fn list_with_json_empty_array(
         ensure_plaintext_json_allowed(opts)?;
     }
 
-    for line in format_list_output(&outputs, json_output)? {
+    let mode = if json_output {
+        ListOutputMode::Json
+    } else {
+        ListOutputMode::Plain
+    };
+    for line in format_list_output(&outputs, mode)? {
         println!("{line}");
     }
 
     Ok(())
 }
 
-fn format_list_output(outputs: &[CipherOutput], json_output: bool) -> Result<Vec<String>> {
-    if json_output {
+fn format_list_output(outputs: &[CipherOutput], mode: ListOutputMode) -> Result<Vec<String>> {
+    if mode.is_json() {
         return Ok(vec![serde_json::to_string_pretty(outputs)?]);
     }
 
@@ -3600,8 +3641,8 @@ mod tests {
                 Some("test-client".to_string()),
                 Some("test-secret".to_string()),
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -3650,8 +3691,8 @@ mod tests {
                 Some("test-client".to_string()),
                 Some("test-secret".to_string()),
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -3686,8 +3727,8 @@ mod tests {
                 Some("test-client".to_string()),
                 Some("test-secret".to_string()),
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -3737,8 +3778,8 @@ mod tests {
                 Some("test-client".to_string()),
                 Some("test-secret".to_string()),
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -3782,7 +3823,7 @@ mod tests {
                 Some("test-client".to_string()),
                 Some("bad-secret".to_string()),
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -3853,7 +3894,7 @@ mod tests {
                 None,
                 Some("new-secret".to_string()),
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -4462,7 +4503,7 @@ mod tests {
                 info_only: false,
                 command: &[String::from("false")],
                 opts: &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             })
@@ -4494,7 +4535,7 @@ mod tests {
                 info_only: false,
                 command: &[String::from("true")],
                 opts: &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             })
@@ -4533,7 +4574,7 @@ mod tests {
                 info_only: false,
                 command: &[String::from("true")],
                 opts: &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             })
@@ -4599,7 +4640,7 @@ mod tests {
                 info_only: false,
                 command: &[String::from("true")],
                 opts: &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             })
@@ -4669,7 +4710,7 @@ mod tests {
                 info_only: false,
                 command: &[String::from("true")],
                 opts: &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             })
@@ -4717,7 +4758,7 @@ mod tests {
                 info_only: false,
                 command: &[String::from("true")],
                 opts: &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             })
@@ -4759,7 +4800,7 @@ mod tests {
                 info_only: false,
                 command: &[String::from("true")],
                 opts: &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             })
@@ -4830,7 +4871,7 @@ mod tests {
                 info_only: false,
                 command: &[String::from("true")],
                 opts: &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             })
@@ -4864,7 +4905,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -4894,7 +4935,7 @@ mod tests {
                 Some(output_path.to_str().unwrap()),
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -4926,7 +4967,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -4962,7 +5003,7 @@ mod tests {
                 Some(output_path.to_str().unwrap()),
                 true,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -4995,7 +5036,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5030,7 +5071,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5064,7 +5105,7 @@ mod tests {
                 Some(output_path.to_str().unwrap()),
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5115,7 +5156,7 @@ mod tests {
                 Some(output_path.to_str().unwrap()),
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5149,7 +5190,7 @@ mod tests {
                 Some(output_path.to_str().unwrap()),
                 true,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5288,7 +5329,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5352,7 +5393,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5416,7 +5457,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5479,7 +5520,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5531,7 +5572,7 @@ mod tests {
                 None,
                 false,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -5654,8 +5695,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -5708,8 +5749,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -5787,8 +5828,8 @@ mod tests {
                 None,
                 Some("collection-1".to_string()),
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -5841,8 +5882,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -5898,8 +5939,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -5957,8 +5998,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -6010,8 +6051,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -6094,8 +6135,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -6163,8 +6204,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -6221,8 +6262,8 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
-                    allow_plaintext_json: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
                     ..Default::default()
                 },
             )
@@ -6273,7 +6314,7 @@ mod tests {
                 None,
                 None,
                 &CommandOptions {
-                    allow_insecure_http: true,
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
                     ..Default::default()
                 },
             )
@@ -6302,7 +6343,9 @@ mod tests {
         fn test_ensure_valid_token_errors_when_not_logged_in() {
             let _guard = tokio_test::block_on(ENV_LOCK.lock());
             let mut config = Config::default();
-            let err = tokio_test::block_on(ensure_valid_token(&mut config, true)).unwrap_err();
+            let err =
+                tokio_test::block_on(ensure_valid_token(&mut config, HttpPolicy::AllowInsecure))
+                    .unwrap_err();
             assert!(err.to_string().contains("Not logged in"));
         }
 
@@ -6314,7 +6357,9 @@ mod tests {
                 token_expiry: Some(i64::MAX),
                 ..Default::default()
             };
-            let token = tokio_test::block_on(ensure_valid_token(&mut config, true)).unwrap();
+            let token =
+                tokio_test::block_on(ensure_valid_token(&mut config, HttpPolicy::AllowInsecure))
+                    .unwrap();
             assert_eq!(token, "valid-token");
         }
 
@@ -6359,7 +6404,9 @@ mod tests {
                 token_expiry: Some(0),
                 ..Default::default()
             };
-            let err = tokio_test::block_on(ensure_valid_token(&mut config, true)).unwrap_err();
+            let err =
+                tokio_test::block_on(ensure_valid_token(&mut config, HttpPolicy::AllowInsecure))
+                    .unwrap_err();
             assert!(
                 err.to_string()
                     .contains("Token expired. Please login again.")
@@ -6396,7 +6443,9 @@ mod tests {
                 ..Default::default()
             };
 
-            let token = ensure_valid_token(&mut config, true).await.unwrap(); // secrets-ignore: test fixture
+            let token = ensure_valid_token(&mut config, HttpPolicy::AllowInsecure)
+                .await
+                .unwrap(); // secrets-ignore: test fixture
             assert_eq!(token, "new-token");
             assert_eq!(config.access_token, Some("new-token".to_string()));
             assert_eq!(config.refresh_token, Some("new-refresh".to_string()));
@@ -6442,8 +6491,8 @@ mod tests {
             let mut first = expired.clone();
             let mut second = expired;
             let (first_token, second_token) = tokio::join!(
-                ensure_valid_token(&mut first, true),
-                ensure_valid_token(&mut second, true)
+                ensure_valid_token(&mut first, HttpPolicy::AllowInsecure),
+                ensure_valid_token(&mut second, HttpPolicy::AllowInsecure)
             );
 
             assert_eq!(first_token.unwrap(), "new-token");
@@ -6478,7 +6527,9 @@ mod tests {
                 ..Default::default()
             };
 
-            let err = ensure_valid_token(&mut config, true).await.unwrap_err();
+            let err = ensure_valid_token(&mut config, HttpPolicy::AllowInsecure)
+                .await
+                .unwrap_err();
             let display_chain = format!("{err:#}");
             assert!(
                 err.to_string()
@@ -6639,7 +6690,7 @@ mod tests {
         #[test]
         fn test_format_list_output_json() {
             let output = sample_output();
-            let out = format_list_output(&[output], true).unwrap();
+            let out = format_list_output(&[output], ListOutputMode::Json).unwrap();
 
             assert_eq!(out.len(), 1);
             assert!(out[0].starts_with('['));
@@ -6650,7 +6701,7 @@ mod tests {
 
         #[test]
         fn test_format_list_output_json_empty_array() {
-            let out = format_list_output(&[], true).unwrap();
+            let out = format_list_output(&[], ListOutputMode::Json).unwrap();
 
             assert_eq!(out, vec!["[]"]);
         }
@@ -6658,7 +6709,7 @@ mod tests {
         #[test]
         fn test_format_list_output_plain_env_vars() {
             let output = sample_output();
-            let out = format_list_output(&[output], false).unwrap();
+            let out = format_list_output(&[output], ListOutputMode::Plain).unwrap();
 
             assert_eq!(
                 out,
@@ -6682,7 +6733,7 @@ mod tests {
             second.password = None;
             second.fields = None;
 
-            let out = format_list_output(&[first, second], false).unwrap();
+            let out = format_list_output(&[first, second], ListOutputMode::Plain).unwrap();
 
             assert_eq!(
                 out,
@@ -6713,7 +6764,7 @@ mod tests {
                 ..sample_output()
             };
 
-            let out = format_list_output(&[output], false).unwrap();
+            let out = format_list_output(&[output], ListOutputMode::Plain).unwrap();
 
             assert_eq!(
                 out,
@@ -6742,7 +6793,8 @@ mod tests {
                 hidden: true,
             }]);
 
-            let out = format_list_output(&[first.clone(), second.clone()], false).unwrap();
+            let out = format_list_output(&[first.clone(), second.clone()], ListOutputMode::Plain)
+                .unwrap();
 
             let mut expected: Vec<String> = Vec::new();
             for (idx, output) in [&first, &second].iter().enumerate() {
@@ -7181,7 +7233,7 @@ mod tests {
         #[test]
         fn allows_plaintext_json_when_non_interactive_output_is_explicitly_enabled() {
             let opts = CommandOptions {
-                allow_plaintext_json: true,
+                allow_plaintext_json: PlaintextJsonPolicy::Allow,
                 ..Default::default()
             };
 
