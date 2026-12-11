@@ -253,9 +253,11 @@ pub async fn login(
     let client_id = client_id
         .or_else(|| config.client_id.clone())
         .context("Client ID is required. Use --client-id.")?;
-    let client_secret = client_secret
-        .or_else(|| config::get_client_secret(&client_id).ok())
-        .context("Client secret is required. Use --client-secret.")?;
+    let client_secret = match client_secret {
+        Some(secret) => secret,
+        None => config::get_client_secret(&client_id)
+            .context("Client secret is required. Use --client-secret.")?,
+    };
 
     let api = ApiClient::new_with_flags(&server, opts.allow_insecure_http)?;
 
@@ -353,9 +355,10 @@ pub async fn unlock(
 
     println!("Deriving key...");
 
-    // Derive master key from password and email
-    // SAFETY: unwrap_or_default() falls back to 600_000 if iterations is 0.
-    let master_key = MasterKey::derive(&password, email, config.kdf_iterations.unwrap_or_default());
+    // Derive master key from password and email. Bitwarden clients treat
+    // absent iterations as the standard 600_000 default.
+    let iterations = config.kdf_iterations.unwrap_or_else(KdfIterations::default);
+    let master_key = MasterKey::derive(&password, email, iterations);
 
     // Decrypt the symmetric key
     let crypto_keys = master_key
@@ -705,10 +708,17 @@ fn cipher_uri_matches(uri: &str, keys: &CryptoKeys, cipher: &Cipher) -> bool {
         let Some(query_host) = query_host else {
             return false;
         };
-        try_decrypt(keys, Some(cipher_uri))
-            .ok()
-            .flatten()
-            .is_some_and(|decrypted| hostname_matches(query_host, &decrypted))
+        match try_decrypt(keys, Some(cipher_uri)) {
+            Ok(Some(decrypted)) => hostname_matches(query_host, &decrypted),
+            Ok(None) => false,
+            Err(err) => {
+                eprintln!(
+                    "Warning: Failed to decrypt URI for cipher {}: {err}",
+                    cipher.id
+                );
+                false
+            }
+        }
     };
 
     if let Some(login_uris) = cipher.cipher_data.as_ref().and_then(|cd| match cd {
@@ -746,18 +756,31 @@ fn cipher_uri_matches(uri: &str, keys: &CryptoKeys, cipher: &Cipher) -> bool {
 }
 
 fn cipher_has_usable_totp(cipher: &Cipher, keys: &CryptoKeys) -> bool {
-    matches!(cipher.cipher_data, Some(CipherData::Login(_)))
-        && cipher
-            .cipher_data
-            .as_ref()
-            .and_then(|data| match data {
-                CipherData::Login(login) => login.totp.as_deref(),
-                _ => None,
-            })
-            .or_else(|| cipher.data.as_ref().and_then(|data| data.totp.as_deref()))
-            .filter(|totp| !totp.trim().is_empty())
-            .and_then(|totp| keys.decrypt_to_string(totp).ok())
-            .is_some_and(|totp| !totp.trim().is_empty())
+    if !matches!(cipher.cipher_data, Some(CipherData::Login(_))) {
+        return false;
+    }
+    let Some(encrypted_totp) = cipher
+        .cipher_data
+        .as_ref()
+        .and_then(|data| match data {
+            CipherData::Login(login) => login.totp.as_deref(),
+            _ => None,
+        })
+        .or_else(|| cipher.data.as_ref().and_then(|data| data.totp.as_deref()))
+        .filter(|totp| !totp.trim().is_empty())
+    else {
+        return false;
+    };
+    match keys.decrypt_to_string(encrypted_totp) {
+        Ok(totp) => !totp.trim().is_empty(),
+        Err(err) => {
+            eprintln!(
+                "Warning: Failed to decrypt TOTP seed for cipher {}: {err}",
+                cipher.id
+            );
+            false
+        }
+    }
 }
 
 fn cipher_matches_totp_search(
@@ -777,11 +800,21 @@ fn cipher_matches_totp_search(
     }
 
     for encrypted in [cipher.get_name(), cipher.get_username()] {
-        if encrypted
-            .and_then(|value| keys.decrypt_to_string(value).ok())
-            .is_some_and(|value| value.to_lowercase().contains(query_lower))
-        {
-            return true;
+        let Some(encrypted) = encrypted else {
+            continue;
+        };
+        match keys.decrypt_to_string(encrypted) {
+            Ok(value) => {
+                if value.to_lowercase().contains(query_lower) {
+                    return true;
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "Warning: Failed to decrypt search field for cipher {}: {err}",
+                    cipher.id
+                );
+            }
         }
     }
 
@@ -804,11 +837,16 @@ fn find_cipher_output_by_uri(
     let matches: Vec<(&Cipher, &CryptoKeys)> = ciphers
         .iter()
         .filter(|cipher| matches_filters(cipher))
-        .filter_map(|cipher| {
-            let keys = get_cipher_keys(config, cipher).ok()?;
-            if cipher_uri_matches(uri, keys, cipher) {
-                Some((cipher, keys))
-            } else {
+        .filter_map(|cipher| match get_cipher_keys(config, cipher) {
+            Ok(keys) => {
+                if cipher_uri_matches(uri, keys, cipher) {
+                    Some((cipher, keys))
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                eprintln!("Warning: No keys for cipher {}: {err}", cipher.id);
                 None
             }
         })
@@ -1186,7 +1224,7 @@ fn decrypt_cipher_with_profile(
                             })
                             })
                             .transpose()?
-                            .unwrap_or_default();
+                            .unwrap_or_else(String::new);
                         Ok(FieldOutput {
                             name,
                             value,
@@ -1416,7 +1454,7 @@ async fn list_with_json_empty_array(
         .map_err(|_err| {
             anyhow::anyhow!(
                 "Invalid type filter: {}. Use: login, note, card, identity, ssh",
-                type_filter.as_deref().unwrap_or_default()
+                type_filter.as_deref().unwrap_or("")
             )
         })?;
 
@@ -1719,11 +1757,14 @@ pub async fn get_by_uri(
 
 fn parse_placeholder(placeholder: &str) -> Result<(&str, &str)> {
     let mut parts = placeholder.rsplitn(2, '.');
-    let component = parts.next().unwrap_or_default();
-    let name = parts.next().unwrap_or_default();
-    if name.is_empty() || component.is_empty() {
-        anyhow::bail!("Expected format name.component");
-    }
+    let component = parts
+        .next()
+        .filter(|component| !component.is_empty())
+        .context("Expected format name.component")?;
+    let name = parts
+        .next()
+        .filter(|name| !name.is_empty())
+        .context("Expected format name.component")?;
     Ok((name, component))
 }
 
@@ -1965,7 +2006,7 @@ fn write_atomic_owner_only(path: &std::path::Path, content: &[u8]) -> Result<()>
     let process_id = std::process::id();
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
+        .context("System clock is before the Unix epoch")?
         .as_nanos();
 
     for attempt in 0..100u32 {

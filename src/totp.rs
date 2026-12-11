@@ -37,7 +37,7 @@ fn parse(seed: &str) -> Result<TotpConfig> {
         .get(..8)
         .is_some_and(|s| s.eq_ignore_ascii_case("steam://"))
     {
-        let secret = seed.get(8..).unwrap_or_default();
+        let secret = seed.get(8..).context("Invalid steam URI")?;
         Ok(TotpConfig {
             secret: decode_base32(secret)?,
             algorithm: Algorithm::Sha1,
@@ -61,7 +61,7 @@ fn parse_otpauth(uri: &str) -> Result<TotpConfig> {
     let (path, query) = rest
         .split_once('?')
         .context("otpauth URI has no parameters")?;
-    let kind = path.split('/').next().unwrap_or_default();
+    let kind = path.split('/').next().context("otpauth URI has no path")?;
     if !kind.eq_ignore_ascii_case("totp") {
         anyhow::bail!("Only TOTP otpauth URIs are supported");
     }
@@ -91,12 +91,11 @@ fn parse_otpauth(uri: &str) -> Result<TotpConfig> {
                 };
             }
             "period" => {
-                period = value
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|parsed| *parsed > 0)
-                    .unwrap_or(30);
+                // Bitwarden clients fall back to 30 seconds for invalid periods.
+                period = match value.trim().parse::<u64>() {
+                    Ok(parsed) if parsed > 0 => parsed,
+                    _ => 30,
+                };
             }
             _ => {}
         }

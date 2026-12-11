@@ -264,7 +264,7 @@ const fn effective_format(
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> std::process::ExitCode {
     let raw_args: Vec<String> = std::env::args().collect();
     let raw_strs: Vec<&str> = raw_args.iter().map(String::as_str).collect();
     let cli: Cli = argy::from_env();
@@ -273,10 +273,8 @@ async fn main() {
     if let Err(e) = &result {
         eprintln!("Error: {e:#}");
     }
-    let exit_code = result_exit_code(&result);
-    if exit_code != 0 {
-        std::process::exit(exit_code);
-    }
+    let exit_code = u8::try_from(result_exit_code(&result)).unwrap_or(1);
+    std::process::ExitCode::from(exit_code)
 }
 
 fn result_exit_code(result: &Result<commands::CommandOutcome>) -> i32 {

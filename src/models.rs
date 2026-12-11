@@ -197,11 +197,21 @@ impl<'de> Deserialize<'de> for FieldType {
         let value = Option::<serde_json::Value>::deserialize(deserializer)?;
         Ok(match value {
             Some(serde_json::Value::Number(n)) => {
-                match n.as_u64().and_then(|n| u8::try_from(n).ok()) {
-                    Some(0) => Self::Text,
-                    Some(1) => Self::Hidden,
-                    Some(2) => Self::Boolean,
-                    Some(3) => Self::Linked,
+                let Some(raw) = n.as_u64() else {
+                    return Err(serde::de::Error::custom(format!(
+                        "unknown FieldType value: {n}"
+                    )));
+                };
+                let Ok(code) = u8::try_from(raw) else {
+                    return Err(serde::de::Error::custom(format!(
+                        "unknown FieldType value: {n}"
+                    )));
+                };
+                match code {
+                    0 => Self::Text,
+                    1 => Self::Hidden,
+                    2 => Self::Boolean,
+                    3 => Self::Linked,
                     _ => {
                         return Err(serde::de::Error::custom(format!(
                             "unknown FieldType value: {n}"
