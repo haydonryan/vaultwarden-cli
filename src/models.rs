@@ -929,6 +929,315 @@ mod tests {
             assert_eq!(CipherType::Identity as u8, 4);
             assert_eq!(CipherType::SshKey as u8, 5);
         }
+
+        #[test]
+        fn test_cipher_type_deserialization() {
+            assert_eq!(
+                serde_json::from_str::<CipherType>("1").unwrap(),
+                CipherType::Login
+            );
+            assert_eq!(
+                serde_json::from_str::<CipherType>("2").unwrap(),
+                CipherType::SecureNote
+            );
+            assert_eq!(
+                serde_json::from_str::<CipherType>("3").unwrap(),
+                CipherType::Card
+            );
+            assert_eq!(
+                serde_json::from_str::<CipherType>("4").unwrap(),
+                CipherType::Identity
+            );
+            assert_eq!(
+                serde_json::from_str::<CipherType>("5").unwrap(),
+                CipherType::SshKey
+            );
+            assert_eq!(
+                serde_json::from_str::<CipherType>("6").unwrap(),
+                CipherType::SshKey
+            );
+        }
+
+        #[test]
+        fn test_cipher_type_deserialization_errors() {
+            assert!(serde_json::from_str::<CipherType>("0").is_err());
+            assert!(serde_json::from_str::<CipherType>("7").is_err());
+            assert!(serde_json::from_str::<CipherType>("300").is_err());
+        }
+    }
+
+    // KdfType tests
+    mod kdf_type_tests {
+        use super::*;
+
+        #[test]
+        fn test_kdf_type_display() {
+            assert_eq!(KdfType::Pbkdf2.to_string(), "pbkdf2");
+            assert_eq!(KdfType::Argon2id.to_string(), "argon2id");
+        }
+
+        #[test]
+        fn test_kdf_type_deserialization() {
+            assert_eq!(
+                serde_json::from_str::<KdfType>("0").unwrap(),
+                KdfType::Pbkdf2
+            );
+            assert_eq!(
+                serde_json::from_str::<KdfType>("1").unwrap(),
+                KdfType::Argon2id
+            );
+        }
+
+        #[test]
+        fn test_kdf_type_deserialization_errors() {
+            assert!(serde_json::from_str::<KdfType>("2").is_err());
+            assert!(serde_json::from_str::<KdfType>("\"1\"").is_err());
+            assert!(serde_json::from_str::<KdfType>("null").is_err());
+        }
+    }
+
+    // FieldType tests
+    mod field_type_tests {
+        use super::*;
+
+        #[test]
+        fn test_field_type_display() {
+            assert_eq!(FieldType::Text.to_string(), "text");
+            assert_eq!(FieldType::Hidden.to_string(), "hidden");
+            assert_eq!(FieldType::Boolean.to_string(), "boolean");
+            assert_eq!(FieldType::Linked.to_string(), "linked");
+        }
+
+        #[test]
+        fn test_field_type_is_hidden() {
+            assert!(FieldType::Hidden.is_hidden());
+            assert!(!FieldType::Text.is_hidden());
+            assert!(!FieldType::Boolean.is_hidden());
+            assert!(!FieldType::Linked.is_hidden());
+        }
+
+        #[test]
+        fn test_field_type_deserialization_numeric() {
+            assert_eq!(
+                serde_json::from_str::<FieldType>("0").unwrap(),
+                FieldType::Text
+            );
+            assert_eq!(
+                serde_json::from_str::<FieldType>("1").unwrap(),
+                FieldType::Hidden
+            );
+            assert_eq!(
+                serde_json::from_str::<FieldType>("2").unwrap(),
+                FieldType::Boolean
+            );
+            assert_eq!(
+                serde_json::from_str::<FieldType>("3").unwrap(),
+                FieldType::Linked
+            );
+        }
+
+        #[test]
+        fn test_field_type_deserialization_string() {
+            assert_eq!(
+                serde_json::from_str::<FieldType>("\"0\"").unwrap(),
+                FieldType::Text
+            );
+            assert_eq!(
+                serde_json::from_str::<FieldType>("\"1\"").unwrap(),
+                FieldType::Hidden
+            );
+            assert_eq!(
+                serde_json::from_str::<FieldType>("\"2\"").unwrap(),
+                FieldType::Boolean
+            );
+            assert_eq!(
+                serde_json::from_str::<FieldType>("\"3\"").unwrap(),
+                FieldType::Linked
+            );
+        }
+
+        #[test]
+        fn test_field_type_deserialization_errors() {
+            assert!(serde_json::from_str::<FieldType>("4").is_err());
+            assert!(serde_json::from_str::<FieldType>("-1").is_err());
+            assert!(serde_json::from_str::<FieldType>("1.5").is_err());
+            assert!(serde_json::from_str::<FieldType>("\"4\"").is_err());
+            assert!(serde_json::from_str::<FieldType>("\"abc\"").is_err());
+            assert!(serde_json::from_str::<FieldType>("true").is_err());
+        }
+    }
+
+    // UriMatchType tests
+    mod uri_match_type_tests {
+        use super::*;
+
+        #[test]
+        fn test_uri_match_type_display() {
+            assert_eq!(UriMatchType::Domain.to_string(), "domain");
+            assert_eq!(UriMatchType::Host.to_string(), "host");
+            assert_eq!(UriMatchType::StartsWith.to_string(), "starts_with");
+            assert_eq!(UriMatchType::Exact.to_string(), "exact");
+            assert_eq!(UriMatchType::RegularExpression.to_string(), "regex");
+            assert_eq!(UriMatchType::Never.to_string(), "never");
+        }
+
+        #[test]
+        fn test_uri_match_type_deserialization_numeric() {
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("0").unwrap(),
+                UriMatchType::Domain
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("1").unwrap(),
+                UriMatchType::Host
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("2").unwrap(),
+                UriMatchType::StartsWith
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("3").unwrap(),
+                UriMatchType::Exact
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("4").unwrap(),
+                UriMatchType::RegularExpression
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("5").unwrap(),
+                UriMatchType::Never
+            );
+        }
+
+        #[test]
+        fn test_uri_match_type_deserialization_string() {
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("\"0\"").unwrap(),
+                UriMatchType::Domain
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("\"1\"").unwrap(),
+                UriMatchType::Host
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("\"2\"").unwrap(),
+                UriMatchType::StartsWith
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("\"3\"").unwrap(),
+                UriMatchType::Exact
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("\"4\"").unwrap(),
+                UriMatchType::RegularExpression
+            );
+            assert_eq!(
+                serde_json::from_str::<UriMatchType>("\"5\"").unwrap(),
+                UriMatchType::Never
+            );
+        }
+
+        #[test]
+        fn test_uri_match_type_deserialization_errors() {
+            assert!(serde_json::from_str::<UriMatchType>("6").is_err());
+            assert!(serde_json::from_str::<UriMatchType>("-1").is_err());
+            assert!(serde_json::from_str::<UriMatchType>("\"6\"").is_err());
+            assert!(serde_json::from_str::<UriMatchType>("\"abc\"").is_err());
+            assert!(serde_json::from_str::<UriMatchType>("true").is_err());
+        }
+    }
+
+    // CipherData accessor tests
+    mod cipher_data_accessor_tests {
+        use super::*;
+
+        fn login_data() -> LoginData {
+            LoginData {
+                username: Some("user".to_string()),
+                password: Some("pass".to_string()),
+                totp: None,
+                uris: None,
+            }
+        }
+
+        fn card_data() -> CardData {
+            CardData {
+                cardholder_name: Some("holder".to_string()),
+                brand: Some("brand".to_string()),
+                number: Some("4111".to_string()),
+                exp_month: Some("12".to_string()),
+                exp_year: Some("2025".to_string()),
+                code: Some("123".to_string()),
+            }
+        }
+
+        fn identity_data() -> IdentityData {
+            IdentityData {
+                title: Some("Mr".to_string()),
+                first_name: Some("John".to_string()),
+                middle_name: None,
+                last_name: Some("Doe".to_string()),
+                email: Some("john@example.com".to_string()),
+                phone: None,
+                company: None,
+            }
+        }
+
+        fn secure_note_data() -> SecureNoteData {
+            SecureNoteData { r#type: Some(0) }
+        }
+
+        fn ssh_key_data() -> SshKeyData {
+            SshKeyData {
+                private_key: Some("private".to_string()),
+                public_key: Some("public".to_string()),
+                fingerprint: Some("fingerprint".to_string()),
+            }
+        }
+
+        #[test]
+        fn test_cipher_login_data() {
+            let data = CipherData::Login(login_data());
+            let login = cipher_login_data(&data).unwrap();
+            assert_eq!(login.username.as_deref(), Some("user"));
+            assert_eq!(login.password.as_deref(), Some("pass"));
+            assert!(cipher_login_data(&CipherData::Card(card_data())).is_none());
+        }
+
+        #[test]
+        fn test_cipher_card_data() {
+            let data = CipherData::Card(card_data());
+            let card = cipher_card_data(&data).unwrap();
+            assert_eq!(card.cardholder_name.as_deref(), Some("holder"));
+            assert_eq!(card.number.as_deref(), Some("4111"));
+            assert!(cipher_card_data(&CipherData::Login(login_data())).is_none());
+        }
+
+        #[test]
+        fn test_cipher_identity_data() {
+            let data = CipherData::Identity(identity_data());
+            let identity = cipher_identity_data(&data).unwrap();
+            assert_eq!(identity.first_name.as_deref(), Some("John"));
+            assert_eq!(identity.email.as_deref(), Some("john@example.com"));
+            assert!(cipher_identity_data(&CipherData::Login(login_data())).is_none());
+        }
+
+        #[test]
+        fn test_cipher_secure_note_data() {
+            let data = CipherData::SecureNote(secure_note_data());
+            let note = cipher_secure_note_data(&data).unwrap();
+            assert_eq!(note.r#type, Some(0));
+            assert!(cipher_secure_note_data(&CipherData::Login(login_data())).is_none());
+        }
+
+        #[test]
+        fn test_cipher_ssh_key_data() {
+            let data = CipherData::SshKey(ssh_key_data());
+            let ssh = cipher_ssh_key_data(&data).unwrap();
+            assert_eq!(ssh.public_key.as_deref(), Some("public"));
+            assert_eq!(ssh.fingerprint.as_deref(), Some("fingerprint"));
+            assert!(cipher_ssh_key_data(&CipherData::Login(login_data())).is_none());
+        }
     }
 
     // Cipher tests
