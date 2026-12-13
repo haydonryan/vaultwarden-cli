@@ -1,3 +1,8 @@
+// Clone-density rationale: the remaining `.clone()` calls in this module are
+// owned-boundary copies required by borrowed inputs, owned output values, or
+// names stored in more than one owner (env-var value and collision maps).
+// See docs/clone-density.md for the audit and per-site justification.
+
 use anyhow::{Context, Result};
 use fs4::FileExt as Fs4FileExt;
 use regex::Regex;
@@ -248,14 +253,16 @@ pub async fn login(
 
     // Use provided values or existing config
     let server = server
-        .or_else(|| config.server.clone())
+        .or_else(|| config.server.take())
         .context("Server URL is required. Use --server or set it previously.")?;
     let client_id = client_id
-        .or_else(|| config.client_id.clone())
+        .or_else(|| config.client_id.take())
         .context("Client ID is required. Use --client-id.")?;
-    let client_secret = client_secret
-        .or_else(|| config::get_client_secret(&client_id).ok())
-        .context("Client secret is required. Use --client-secret.")?;
+    let client_secret = match client_secret {
+        Some(secret) => secret,
+        None => config::get_client_secret(&client_id)
+            .context("Client secret is required. Use --client-secret.")?,
+    };
 
     let api = ApiClient::new_with_flags(&server, opts.allow_insecure_http)?;
 
@@ -272,29 +279,34 @@ pub async fn login(
     // Calculate token expiry
     let expiry = token_expiry_from_lifetime(unix_now()?, token_response.expires_in)?;
 
+    // Fetch the profile before staging configuration so the access token can
+    // move into the config instead of being cloned for the sync request.
+    let sync_response = api.sync(&token_response.access_token).await?;
+
     // Stage configuration in memory. Persist only after the post-login sync
     // succeeds, so a token success followed by sync failure cannot leave a
     // partially logged-in session on disk.
     config.server = Some(server);
     config.client_id = Some(client_id.clone());
-    config.access_token = Some(token_response.access_token.clone());
+    config.access_token = Some(token_response.access_token);
     config.refresh_token = token_response.refresh_token;
     config.token_expiry = Some(expiry);
     config.encrypted_key = token_response.key;
     config.kdf_iterations = token_response.kdf_iterations.and_then(KdfIterations::new);
 
-    // Fetch profile to get email for key derivation
-    let sync_response = api.sync(&token_response.access_token).await?;
-    config.email = Some(sync_response.profile.email.clone());
+    // Email and organization keys are owned by the profile, so move them
+    // directly into the config.
+    let profile = sync_response.profile;
+    config.email = Some(profile.email);
     config
         .encrypted_private_key
-        .clone_from(&sync_response.profile.private_key);
+        .clone_from(&profile.private_key);
 
     // Store organization keys
     config.org_keys.clear();
-    for org in &sync_response.profile.organizations {
-        if let Some(key) = &org.key {
-            config.org_keys.insert(org.id.clone(), key.clone());
+    for org in profile.organizations {
+        if let Some(key) = org.key {
+            config.org_keys.insert(org.id, key);
         }
     }
     config.save()?;
@@ -353,9 +365,10 @@ pub async fn unlock(
 
     println!("Deriving key...");
 
-    // Derive master key from password and email
-    // SAFETY: unwrap_or_default() falls back to 600_000 if iterations is 0.
-    let master_key = MasterKey::derive(&password, email, config.kdf_iterations.unwrap_or_default());
+    // Derive master key from password and email. Bitwarden clients treat
+    // absent iterations as the standard 600_000 default.
+    let iterations = config.kdf_iterations.unwrap_or_else(KdfIterations::default);
+    let master_key = MasterKey::derive(&password, email, iterations);
 
     // Decrypt the symmetric key
     let crypto_keys = master_key
@@ -513,7 +526,7 @@ async fn ensure_valid_token(config: &mut Config, http_policy: HttpPolicy) -> Res
 
     let refresh_token = config
         .refresh_token
-        .clone()
+        .take()
         .context("Token expired. Please login again.")?;
     let api = ApiClient::from_config_with_flags(config, http_policy)?;
     let token_response = api
@@ -705,10 +718,17 @@ fn cipher_uri_matches(uri: &str, keys: &CryptoKeys, cipher: &Cipher) -> bool {
         let Some(query_host) = query_host else {
             return false;
         };
-        try_decrypt(keys, Some(cipher_uri))
-            .ok()
-            .flatten()
-            .is_some_and(|decrypted| hostname_matches(query_host, &decrypted))
+        match try_decrypt(keys, Some(cipher_uri)) {
+            Ok(Some(decrypted)) => hostname_matches(query_host, &decrypted),
+            Ok(None) => false,
+            Err(err) => {
+                eprintln!(
+                    "Warning: Failed to decrypt URI for cipher {}: {err}",
+                    cipher.id
+                );
+                false
+            }
+        }
     };
 
     if let Some(login_uris) = cipher.cipher_data.as_ref().and_then(|cd| match cd {
@@ -746,18 +766,31 @@ fn cipher_uri_matches(uri: &str, keys: &CryptoKeys, cipher: &Cipher) -> bool {
 }
 
 fn cipher_has_usable_totp(cipher: &Cipher, keys: &CryptoKeys) -> bool {
-    matches!(cipher.cipher_data, Some(CipherData::Login(_)))
-        && cipher
-            .cipher_data
-            .as_ref()
-            .and_then(|data| match data {
-                CipherData::Login(login) => login.totp.as_deref(),
-                _ => None,
-            })
-            .or_else(|| cipher.data.as_ref().and_then(|data| data.totp.as_deref()))
-            .filter(|totp| !totp.trim().is_empty())
-            .and_then(|totp| keys.decrypt_to_string(totp).ok())
-            .is_some_and(|totp| !totp.trim().is_empty())
+    if !matches!(cipher.cipher_data, Some(CipherData::Login(_))) {
+        return false;
+    }
+    let Some(encrypted_totp) = cipher
+        .cipher_data
+        .as_ref()
+        .and_then(|data| match data {
+            CipherData::Login(login) => login.totp.as_deref(),
+            _ => None,
+        })
+        .or_else(|| cipher.data.as_ref().and_then(|data| data.totp.as_deref()))
+        .filter(|totp| !totp.trim().is_empty())
+    else {
+        return false;
+    };
+    match keys.decrypt_to_string(encrypted_totp) {
+        Ok(totp) => !totp.trim().is_empty(),
+        Err(err) => {
+            eprintln!(
+                "Warning: Failed to decrypt TOTP seed for cipher {}: {err}",
+                cipher.id
+            );
+            false
+        }
+    }
 }
 
 fn cipher_matches_totp_search(
@@ -777,11 +810,21 @@ fn cipher_matches_totp_search(
     }
 
     for encrypted in [cipher.get_name(), cipher.get_username()] {
-        if encrypted
-            .and_then(|value| keys.decrypt_to_string(value).ok())
-            .is_some_and(|value| value.to_lowercase().contains(query_lower))
-        {
-            return true;
+        let Some(encrypted) = encrypted else {
+            continue;
+        };
+        match keys.decrypt_to_string(encrypted) {
+            Ok(value) => {
+                if value.to_lowercase().contains(query_lower) {
+                    return true;
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "Warning: Failed to decrypt search field for cipher {}: {err}",
+                    cipher.id
+                );
+            }
         }
     }
 
@@ -804,11 +847,16 @@ fn find_cipher_output_by_uri(
     let matches: Vec<(&Cipher, &CryptoKeys)> = ciphers
         .iter()
         .filter(|cipher| matches_filters(cipher))
-        .filter_map(|cipher| {
-            let keys = get_cipher_keys(config, cipher).ok()?;
-            if cipher_uri_matches(uri, keys, cipher) {
-                Some((cipher, keys))
-            } else {
+        .filter_map(|cipher| match get_cipher_keys(config, cipher) {
+            Ok(keys) => {
+                if cipher_uri_matches(uri, keys, cipher) {
+                    Some((cipher, keys))
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                eprintln!("Warning: No keys for cipher {}: {err}", cipher.id);
                 None
             }
         })
@@ -1186,7 +1234,7 @@ fn decrypt_cipher_with_profile(
                             })
                             })
                             .transpose()?
-                            .unwrap_or_default();
+                            .unwrap_or_else(String::new);
                         Ok(FieldOutput {
                             name,
                             value,
@@ -1416,7 +1464,7 @@ async fn list_with_json_empty_array(
         .map_err(|_err| {
             anyhow::anyhow!(
                 "Invalid type filter: {}. Use: login, note, card, identity, ssh",
-                type_filter.as_deref().unwrap_or_default()
+                type_filter.as_deref().unwrap_or("")
             )
         })?;
 
@@ -1719,11 +1767,14 @@ pub async fn get_by_uri(
 
 fn parse_placeholder(placeholder: &str) -> Result<(&str, &str)> {
     let mut parts = placeholder.rsplitn(2, '.');
-    let component = parts.next().unwrap_or_default();
-    let name = parts.next().unwrap_or_default();
-    if name.is_empty() || component.is_empty() {
-        anyhow::bail!("Expected format name.component");
-    }
+    let component = parts
+        .next()
+        .filter(|component| !component.is_empty())
+        .context("Expected format name.component")?;
+    let name = parts
+        .next()
+        .filter(|name| !name.is_empty())
+        .context("Expected format name.component")?;
     Ok((name, component))
 }
 
@@ -1808,7 +1859,7 @@ fn build_interpolation_indexes<'a>(
         if let Ok(output) =
             decrypt_cipher_with_profile(cipher, keys, CipherDecryptionProfile::list_env_names())
         {
-            by_id.insert(output.id.clone(), cipher);
+            by_id.insert(output.id, cipher);
             by_name
                 .entry(output.name.to_lowercase())
                 .or_default()
@@ -1965,7 +2016,7 @@ fn write_atomic_owner_only(path: &std::path::Path, content: &[u8]) -> Result<()>
     let process_id = std::process::id();
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
+        .context("System clock is before the Unix epoch")?
         .as_nanos();
 
     for attempt in 0..100u32 {
@@ -2058,52 +2109,44 @@ fn cipher_to_env_vars(output: &CipherOutput) -> Vec<(String, String)> {
 // the source field (e.g. "password", "field 'password'") so run can detect
 // env-var name collisions across selected items or against reserved subfields
 // instead of silently overwriting a secret. Keep in sync with cipher_to_env_vars.
-fn cipher_env_vars_with_sources(output: &CipherOutput) -> Vec<(String, String, String)> {
+fn cipher_env_vars_with_sources(output: CipherOutput) -> Vec<(String, String, String)> {
     let prefix = sanitize_env_name(&output.name);
     let mut vars = Vec::with_capacity(7);
-    if let Some(v) = &output.uri {
-        vars.push((format!("{prefix}_URI"), v.clone(), "uri".to_string()));
+    if let Some(v) = output.uri {
+        vars.push((format!("{prefix}_URI"), v, "uri".to_string()));
     }
-    if let Some(v) = &output.username {
-        vars.push((
-            format!("{prefix}_USERNAME"),
-            v.clone(),
-            "username".to_string(),
-        ));
+    if let Some(v) = output.username {
+        vars.push((format!("{prefix}_USERNAME"), v, "username".to_string()));
     }
-    if let Some(v) = &output.password {
-        vars.push((
-            format!("{prefix}_PASSWORD"),
-            v.clone(),
-            "password".to_string(),
-        ));
+    if let Some(v) = output.password {
+        vars.push((format!("{prefix}_PASSWORD"), v, "password".to_string()));
     }
-    if let Some(v) = &output.ssh_public_key {
+    if let Some(v) = output.ssh_public_key {
         vars.push((
             format!("{prefix}_SSH_PUBLIC_KEY"),
-            v.clone(),
+            v,
             "ssh_public_key".to_string(),
         ));
     }
-    if let Some(v) = &output.ssh_private_key {
+    if let Some(v) = output.ssh_private_key {
         vars.push((
             format!("{prefix}_SSH_PRIVATE_KEY"),
-            v.clone(),
+            v,
             "ssh_private_key".to_string(),
         ));
     }
-    if let Some(v) = &output.ssh_fingerprint {
+    if let Some(v) = output.ssh_fingerprint {
         vars.push((
             format!("{prefix}_SSH_FINGERPRINT"),
-            v.clone(),
+            v,
             "ssh_fingerprint".to_string(),
         ));
     }
-    if let Some(fields) = &output.fields {
+    if let Some(fields) = output.fields {
         for field in fields {
             vars.push((
                 format!("{}_{}", prefix, sanitize_env_name(&field.name)),
-                field.value.clone(),
+                field.value,
                 format!("field '{}'", field.name),
             ));
         }
@@ -2481,8 +2524,9 @@ fn run_with_decrypted_outputs(
     let mut env_vars = Vec::new();
     let mut sources: HashMap<String, Vec<String>> = HashMap::new();
     for output in outputs {
-        for (name, value, field) in cipher_env_vars_with_sources(&output) {
-            let src = format!("item '{}' ({field})", output.name);
+        let item_name = output.name.clone();
+        for (name, value, field) in cipher_env_vars_with_sources(output) {
+            let src = format!("item '{item_name}' ({field})");
             sources.entry(name.clone()).or_default().push(src);
             env_vars.push((name, value));
         }

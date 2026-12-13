@@ -83,11 +83,11 @@ pub struct WarnCapture {
 impl WarnCapture {
     /// Drain and return all warnings collected since capture was activated
     /// (or since the last `drain` call).
+    #[must_use]
     pub fn drain(&self) -> Vec<String> {
         warn_capture_guard()
             .as_mut()
-            .map(std::mem::take)
-            .unwrap_or_default()
+            .map_or_else(Vec::new, std::mem::take)
     }
 }
 
@@ -109,8 +109,8 @@ impl Drop for ConfigDirOverride {
 
 // ── Optional KdfIterations deserialization (graceful fallback for zero) ────
 
-/// Deserialize `Option<KdfIterations>`, mapping `0` and invalid values to
-/// `None` instead of failing.
+/// Deserialize `Option<KdfIterations>`, mapping zero and non-numeric values
+/// to `None` and rejecting iteration counts outside the supported `u32` range.
 fn deserialize_optional_kdf_iterations<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<KdfIterations>, D::Error>
@@ -120,8 +120,15 @@ where
     let opt = Option::<serde_json::Value>::deserialize(deserializer)?;
     match opt {
         Some(serde_json::Value::Number(n)) => {
-            let val = n.as_u64().and_then(|v| u32::try_from(v).ok());
-            Ok(val.and_then(KdfIterations::new))
+            let Some(raw) = n.as_u64() else {
+                return Ok(None);
+            };
+            let iterations = u32::try_from(raw).map_err(|err| {
+                serde::de::Error::custom(format!(
+                    "kdf_iterations value {raw} exceeds the supported u32 range: {err}"
+                ))
+            })?;
+            Ok(KdfIterations::new(iterations))
         }
         Some(_) | None => Ok(None),
     }
@@ -176,7 +183,7 @@ pub fn write_secure(path: &std::path::Path, content: impl AsRef<[u8]>) -> Result
         let process_id = std::process::id();
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
+            .context("System clock is before the Unix epoch")?
             .as_nanos();
 
         for attempt in 0..100u32 {
