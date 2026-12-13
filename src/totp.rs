@@ -85,8 +85,8 @@ fn parse_otpauth(uri: &str) -> Result<TotpConfig> {
             }
             "digits" => {
                 digits = match value.trim().parse::<u32>() {
-                    Ok(parsed) if parsed > 10 => 10,
-                    Ok(parsed) if parsed > 0 => parsed,
+                    Ok(0) => 6,
+                    Ok(parsed) => parsed.min(10),
                     _ => 6,
                 };
             }
@@ -113,25 +113,20 @@ fn parse_otpauth(uri: &str) -> Result<TotpConfig> {
 fn percent_decode(value: &str) -> Result<String> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' => {
-                let high = bytes
-                    .get(index + 1)
-                    .and_then(|byte| hex_value(*byte))
-                    .context("Invalid percent encoding in otpauth URI")?;
-                let low = bytes
-                    .get(index + 2)
-                    .and_then(|byte| hex_value(*byte))
-                    .context("Invalid percent encoding in otpauth URI")?;
-                decoded.push((high << 4) | low);
-                index += 3;
-            }
-            byte => {
-                decoded.push(byte);
-                index += 1;
-            }
+    let mut remaining = bytes.iter().copied();
+    while let Some(byte) = remaining.next() {
+        if byte == b'%' {
+            let high = remaining
+                .next()
+                .and_then(hex_value)
+                .context("Invalid percent encoding in otpauth URI")?;
+            let low = remaining
+                .next()
+                .and_then(hex_value)
+                .context("Invalid percent encoding in otpauth URI")?;
+            decoded.push((high << 4) + low);
+        } else {
+            decoded.push(byte);
         }
     }
     String::from_utf8(decoded).context("otpauth URI parameters are not valid UTF-8")
@@ -139,7 +134,7 @@ fn percent_decode(value: &str) -> Result<String> {
 
 const fn hex_value(byte: u8) -> Option<u8> {
     match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
+        b'0'..=b'9' => Some(byte.wrapping_sub(b'0')),
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
@@ -162,12 +157,12 @@ fn decode_base32(value: &str) -> Result<Vec<u8>> {
             b'2'..=b'7' => upper - b'2' + 26,
             _ => continue,
         };
-        accumulator = (accumulator << 5) | u32::from(digit);
+        accumulator = (accumulator << 5) + u32::from(digit);
         bits += 5;
         if bits >= 8 {
             bits -= 8;
             output.push((accumulator >> bits) as u8);
-            accumulator &= (1_u32 << bits).wrapping_sub(1);
+            accumulator &= 1_u32.wrapping_shl(bits).wrapping_sub(1);
         }
     }
 
@@ -294,6 +289,18 @@ mod tests {
     }
 
     #[test]
+    fn percent_decoding_covers_digit_lowercase_and_uppercase_hex() {
+        assert_eq!(percent_decode("%41").unwrap(), "A");
+        assert_eq!(percent_decode("%2c").unwrap(), ",");
+        assert_eq!(percent_decode("%2C").unwrap(), ",");
+    }
+
+    #[test]
+    fn base32_decoding_covers_numeric_alphabet() {
+        assert_eq!(decode_base32("234567").unwrap(), vec![214, 249, 223]);
+    }
+
+    #[test]
     fn invalid_totp_parameters_use_bitwarden_defaults_and_clamps() {
         for uri in [
             format!("otpauth://totp/Test?secret={SHA1_SECRET}&period=0"),
@@ -315,6 +322,14 @@ mod tests {
             .unwrap()
             .digits,
             10
+        );
+        assert_eq!(
+            parse(&format!(
+                "otpauth://totp/Test?secret={SHA1_SECRET}&digits=5"
+            ))
+            .unwrap()
+            .digits,
+            5
         );
         assert_eq!(
             parse(&format!(
