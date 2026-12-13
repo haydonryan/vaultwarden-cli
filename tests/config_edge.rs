@@ -14,6 +14,29 @@ use vaultwarden_cli::config::{self, Config, KeyPersistenceOutcome};
 use vaultwarden_cli::crypto::CryptoKeys;
 use vaultwarden_cli::models::OrgId;
 
+fn fail_keyring_password(entry: &keyring_core::Entry) {
+    let mock = entry
+        .as_any()
+        .downcast_ref::<keyring_core::mock::Cred>()
+        .expect("entry should come from mock keyring");
+    mock.set_error(keyring_core::Error::Invalid(
+        "get_password".to_string(),
+        "simulated read failure".to_string(),
+    ));
+}
+
+struct RestoreDefaultStore(Option<std::sync::Arc<keyring_core::CredentialStore>>);
+
+impl Drop for RestoreDefaultStore {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0.take() {
+            keyring_core::set_default_store(previous);
+        } else {
+            keyring_core::unset_default_store();
+        }
+    }
+}
+
 #[test]
 fn config_load_fails_for_invalid_config_json() {
     let ctx = TestContext::new();
@@ -646,6 +669,141 @@ fn config_load_surfaces_corrupt_keyring_tokens_instead_of_silently_reauthenticat
     assert!(
         loaded.access_token.is_none() && loaded.refresh_token.is_none(),
         "corrupt keyring tokens must not load"
+    );
+}
+
+#[test]
+fn config_load_saved_keys_surfaces_keyring_read_failure_unless_insecure_fallback_is_allowed() {
+    let _guard = env_lock();
+    let _mock_keyring = mock_keyring();
+    let _deny_key_file = support::ScopedEnvVar::set("VAULTWARDEN_ALLOW_INSECURE_KEY_FILE", "false");
+    let ctx = TestContext::new();
+    ctx.create_config_dir();
+
+    let entry = keyring_core::Entry::new("vaultwarden-cli", "client-readerr:keys")
+        .expect("mock keyring entry");
+    fail_keyring_password(&entry);
+
+    let mut config = ctx.scoped_config(Config {
+        client_id: Some("client-readerr".to_string()),
+        ..Default::default()
+    });
+    let err = config
+        .load_saved_keys()
+        .expect_err("an unreadable keyring entry must surface instead of falling back");
+
+    assert!(
+        err.to_string()
+            .contains("Failed to load saved keys from system keyring"),
+        "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn config_load_saved_keys_falls_back_to_legacy_file_when_keyring_read_fails_and_fallback_is_allowed()
+ {
+    let _guard = env_lock();
+    let _mock_keyring = mock_keyring();
+    let _allow_key_file = allow_insecure_key_file_fallback();
+    let ctx = TestContext::new();
+    let expected = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
+    ctx.write_saved_user_keys(&expected).unwrap();
+
+    let entry = keyring_core::Entry::new("vaultwarden-cli", "client-readok:keys")
+        .expect("mock keyring entry");
+    fail_keyring_password(&entry);
+
+    let mut config = ctx.scoped_config(Config {
+        client_id: Some("client-readok".to_string()),
+        ..Default::default()
+    });
+    config
+        .load_saved_keys()
+        .expect("an explicitly allowed insecure fallback should load the legacy file");
+
+    let loaded = config.crypto_keys.expect("legacy keys should load");
+    assert_eq!(*loaded.enc_key_bytes(), *expected.enc_key_bytes());
+    assert_eq!(*loaded.mac_key_bytes(), *expected.mac_key_bytes());
+}
+
+#[test]
+fn config_load_saved_tokens_surfaces_keyring_read_failure_unless_insecure_fallback_is_allowed() {
+    let _guard = env_lock();
+    let _mock_keyring = mock_keyring();
+    let _deny_key_file = support::ScopedEnvVar::set("VAULTWARDEN_ALLOW_INSECURE_KEY_FILE", "false");
+    let ctx = TestContext::new();
+    ctx.create_config_dir();
+
+    let entry = keyring_core::Entry::new("vaultwarden-cli", "client-token-readerr:tokens")
+        .expect("mock keyring entry");
+    fail_keyring_password(&entry);
+
+    let mut config = ctx.scoped_config(Config {
+        client_id: Some("client-token-readerr".to_string()),
+        ..Default::default()
+    });
+    let err = config
+        .load_saved_tokens()
+        .expect_err("an unreadable token entry must surface instead of falling back");
+
+    assert!(
+        err.to_string()
+            .contains("Failed to load saved tokens from system keyring"),
+        "unexpected error: {err:#}"
+    );
+}
+
+#[test]
+fn config_load_saved_tokens_falls_back_to_legacy_file_when_keyring_read_fails_and_fallback_is_allowed()
+ {
+    let _guard = env_lock();
+    let _mock_keyring = mock_keyring();
+    let _allow_key_file = allow_insecure_key_file_fallback();
+    let ctx = TestContext::new();
+    ctx.create_config_dir();
+    std::fs::write(
+        ctx.tokens_path(),
+        r#"{
+            "access_token": "legacy-token",
+            "refresh_token": "legacy-refresh",
+            "token_expiry": 1234567890
+        }"#,
+    )
+    .unwrap();
+
+    let entry = keyring_core::Entry::new("vaultwarden-cli", "client-token-readok:tokens")
+        .expect("mock keyring entry");
+    fail_keyring_password(&entry);
+
+    let mut config = ctx.scoped_config(Config {
+        client_id: Some("client-token-readok".to_string()),
+        ..Default::default()
+    });
+    config
+        .load_saved_tokens()
+        .expect("an explicitly allowed insecure fallback should load legacy tokens");
+
+    assert_eq!(config.access_token.as_deref(), Some("legacy-token"));
+    assert_eq!(config.refresh_token.as_deref(), Some("legacy-refresh"));
+    assert_eq!(config.token_expiry, Some(1_234_567_890));
+}
+
+#[test]
+fn keyring_access_attempts_native_store_install_before_reporting_no_default_store() {
+    let _guard = env_lock();
+    let previous = keyring_core::unset_default_store();
+    let _restore = RestoreDefaultStore(previous);
+
+    let result = vaultwarden_cli::config::store_client_secret("client-native-install", "secret");
+    let store_installed = keyring_core::get_default_store().is_some();
+    let reported_no_default_store = result
+        .as_ref()
+        .err()
+        .is_some_and(|err| err.to_string().contains("No default store has been set"));
+
+    assert!(
+        store_installed || !reported_no_default_store,
+        "keyring access must attempt native store installation; store_installed={store_installed}, result={result:?}"
     );
 }
 

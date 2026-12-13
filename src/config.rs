@@ -186,62 +186,50 @@ pub fn write_secure(path: &std::path::Path, content: impl AsRef<[u8]>) -> Result
             .context("System clock is before the Unix epoch")?
             .as_nanos();
 
-        for attempt in 0..100u32 {
-            let temp_path = parent.join(format!(".{file_name}.{process_id}.{nonce}.{attempt}.tmp"));
-            // map_err (not with_context) embeds the OS error text into a single
-            // message so that err.to_string() surfaces "No such file or directory"
-            // rather than only the context wrapper. with_context would hide the
-            // underlying io::Error behind a chain layer that Display does not show.
-            let result = (|| -> Result<()> {
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true) // fail if the temp path already exists
-                    .custom_flags(libc::O_NOFOLLOW) // refuse to open through a symlink
-                    .mode(0o600) // initial creation mode (umask applied by kernel)
-                    .open(&temp_path)
-                    .map_err(|e| anyhow::anyhow!("Failed to open {}: {e}", temp_path.display()))?;
-                // fchmod via fd — not path — ensures exactly 0o600 before any data lands
-                file.set_permissions(fs::Permissions::from_mode(0o600))
-                    .map_err(|e| {
-                        anyhow::anyhow!("Failed to set permissions on {}: {e}", temp_path.display())
-                    })?;
-                file.write_all(content.as_ref())
-                    .map_err(|e| anyhow::anyhow!("Failed to write {}: {e}", temp_path.display()))?;
-                file.flush()
-                    .map_err(|e| anyhow::anyhow!("Failed to flush {}: {e}", temp_path.display()))?;
-                file.sync_all()
-                    .map_err(|e| anyhow::anyhow!("Failed to fsync {}: {e}", temp_path.display()))?;
-                drop(file);
-                fs::rename(&temp_path, path).map_err(|e| {
-                    anyhow::anyhow!("Failed to rename onto {}: {e}", path.display())
+        let temp_path = parent.join(format!(".{file_name}.{process_id}.{nonce}.tmp"));
+        // map_err (not with_context) embeds the OS error text into a single
+        // message so that err.to_string() surfaces "No such file or directory"
+        // rather than only the context wrapper. with_context would hide the
+        // underlying io::Error behind a chain layer that Display does not show.
+        let result = (|| -> Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true) // fail if the temp path already exists
+                .custom_flags(libc::O_NOFOLLOW) // refuse to open through a symlink
+                .mode(0o600) // initial creation mode (umask applied by kernel)
+                .open(&temp_path)
+                .map_err(|e| anyhow::anyhow!("Failed to open {}: {e}", temp_path.display()))?;
+            // fchmod via fd — not path — ensures exactly 0o600 before any data lands
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| {
+                    anyhow::anyhow!("Failed to set permissions on {}: {e}", temp_path.display())
                 })?;
-                // fsync the parent dir so the rename itself is durable across a power loss.
-                if let Ok(parent_fd) = fs::File::open(parent) {
-                    drop(parent_fd.sync_all());
-                }
-                Ok(())
-            })();
-
-            match result {
-                Ok(()) => return Ok(()),
-                Err(err) if temp_path.exists() => {
-                    drop(fs::remove_file(&temp_path));
-                    if err
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::AlreadyExists)
-                    {
-                        continue;
-                    }
-                    return Err(err);
-                }
-                Err(err) => return Err(err),
+            file.write_all(content.as_ref())
+                .map_err(|e| anyhow::anyhow!("Failed to write {}: {e}", temp_path.display()))?;
+            file.flush()
+                .map_err(|e| anyhow::anyhow!("Failed to flush {}: {e}", temp_path.display()))?;
+            file.sync_all()
+                .map_err(|e| anyhow::anyhow!("Failed to fsync {}: {e}", temp_path.display()))?;
+            drop(file);
+            fs::rename(&temp_path, path)
+                .map_err(|e| anyhow::anyhow!("Failed to rename onto {}: {e}", path.display()))?;
+            // fsync the parent dir so the rename itself is durable across a power loss.
+            if let Ok(parent_fd) = fs::File::open(parent) {
+                drop(parent_fd.sync_all());
             }
-        }
+            Ok(())
+        })();
 
-        anyhow::bail!(
-            "Failed to create unique temporary file in {}",
-            parent.display()
-        )
+        // Clean up the temp file whenever the attempt failed. `remove_file` is a
+        // no-op if the path never materialised. The original `temp_path.exists()`
+        // guard and the AlreadyExists retry were equivalent mutants: every error
+        // path wraps the io::Error into an anyhow message, so the downcast never
+        // matched and the retry branch was unreachable.
+        if let Err(err) = result {
+            drop(fs::remove_file(&temp_path));
+            return Err(err);
+        }
+        return Ok(());
     }
     #[allow(
         unreachable_code,
@@ -1431,6 +1419,190 @@ mod tests {
         }
     }
 
+    // Warning capture lifecycle tests
+    mod warn_capture_tests {
+        use super::*;
+
+        #[test]
+        fn dropping_warn_capture_deactivates_global_capture() {
+            let capture = capture_warnings();
+            assert!(
+                warn_capture_guard().is_some(),
+                "capture_warnings must activate capture mode"
+            );
+            drop(capture);
+            assert!(
+                warn_capture_guard().is_none(),
+                "dropping WarnCapture must clear the global capture buffer"
+            );
+        }
+    }
+
+    // Session lifecycle tests
+    mod session_tests {
+        use super::*;
+
+        fn logged_out(config: Config) -> Session<LoggedOut> {
+            Session {
+                config,
+                _state: std::marker::PhantomData,
+            }
+        }
+
+        #[test]
+        fn require_logged_in_accepts_both_token_and_server() {
+            let session = logged_out(Config {
+                access_token: Some("token".to_string()),
+                server: Some("https://vault.example.com".to_string()),
+                ..Default::default()
+            });
+            let locked = session
+                .require_logged_in()
+                .expect("token and server present should succeed");
+            assert_eq!(locked.access_token.as_deref(), Some("token"));
+            assert_eq!(locked.server.as_deref(), Some("https://vault.example.com"));
+        }
+
+        #[test]
+        fn require_logged_in_rejects_token_without_server() {
+            let session = logged_out(Config {
+                access_token: Some("token".to_string()),
+                server: None,
+                ..Default::default()
+            });
+            let err = session
+                .require_logged_in()
+                .expect_err("token without server must be rejected");
+            assert!(
+                err.to_string().contains("Not logged in"),
+                "unexpected error: {err:#}"
+            );
+        }
+
+        #[test]
+        fn require_logged_in_rejects_server_without_token() {
+            let session = logged_out(Config {
+                access_token: None,
+                server: Some("https://vault.example.com".to_string()),
+                ..Default::default()
+            });
+            let err = session
+                .require_logged_in()
+                .expect_err("server without token must be rejected");
+            assert!(
+                err.to_string().contains("Not logged in"),
+                "unexpected error: {err:#}"
+            );
+        }
+
+        #[test]
+        fn require_unlocked_accepts_present_keys() {
+            let session = logged_out(Config {
+                crypto_keys: Some(CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32])),
+                ..Default::default()
+            });
+            let unlocked = session
+                .require_unlocked()
+                .expect("present keys should unlock");
+            assert!(unlocked.crypto_keys.is_some());
+        }
+
+        #[test]
+        fn require_unlocked_rejects_server_without_token_as_not_logged_in() {
+            let session = logged_out(Config {
+                crypto_keys: None,
+                access_token: None,
+                server: Some("https://vault.example.com".to_string()),
+                ..Default::default()
+            });
+            let err = session
+                .require_unlocked()
+                .expect_err("server without token must report not logged in");
+            assert!(
+                err.to_string().contains("Not logged in"),
+                "unexpected error: {err:#}"
+            );
+        }
+
+        #[test]
+        fn require_unlocked_rejects_token_without_server_as_not_logged_in() {
+            let session = logged_out(Config {
+                crypto_keys: None,
+                access_token: Some("token".to_string()),
+                server: None,
+                ..Default::default()
+            });
+            let err = session
+                .require_unlocked()
+                .expect_err("token without server must report not logged in");
+            assert!(
+                err.to_string().contains("Not logged in"),
+                "unexpected error: {err:#}"
+            );
+        }
+
+        #[test]
+        fn require_unlocked_reports_locked_vault_when_logged_in_without_keys() {
+            let session = logged_out(Config {
+                crypto_keys: None,
+                access_token: Some("token".to_string()),
+                server: Some("https://vault.example.com".to_string()),
+                ..Default::default()
+            });
+            let err = session
+                .require_unlocked()
+                .expect_err("logged-in session without keys must report locked");
+            assert!(
+                err.to_string().contains("Vault is locked"),
+                "unexpected error: {err:#}"
+            );
+        }
+
+        #[test]
+        fn deref_exposes_inner_config_not_a_default() {
+            let session = Session::<LoggedInLocked> {
+                config: Config {
+                    access_token: Some("deref-token".to_string()),
+                    server: Some("https://vault.example.com".to_string()),
+                    ..Default::default()
+                },
+                _state: std::marker::PhantomData,
+            };
+            assert_eq!(session.access_token.as_deref(), Some("deref-token"));
+            assert_eq!(session.server.as_deref(), Some("https://vault.example.com"));
+        }
+    }
+
+    // Client-secret keyring tests
+    mod client_secret_tests {
+        use super::*;
+
+        #[test]
+        fn store_and_get_client_secret_round_trip() {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
+            let _mock_keyring = MockKeyring::install();
+            store_client_secret("client-secret-roundtrip", "stored-secret")
+                .expect("storing a client secret should succeed");
+            assert_eq!(
+                get_client_secret("client-secret-roundtrip")
+                    .expect("stored client secret should be retrievable"),
+                "stored-secret"
+            );
+        }
+
+        #[test]
+        fn get_client_secret_reports_missing_entry() {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
+            let _mock_keyring = MockKeyring::install();
+            let err = get_client_secret("client-secret-absent")
+                .expect_err("missing client secret must be reported");
+            assert!(
+                err.to_string().contains("Client secret not found"),
+                "unexpected error: {err:#}"
+            );
+        }
+    }
+
     mod keyring_delete_tests {
         use super::*;
 
@@ -2009,6 +2181,40 @@ mod tests {
             assert_eq!(
                 fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600
+            );
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn test_write_secure_cleans_temp_file_and_reports_first_error() {
+            let temp_dir = TempDir::new().unwrap();
+            let target_dir = temp_dir.path().join("target-dir");
+            fs::create_dir(&target_dir).unwrap();
+
+            let err = write_secure(&target_dir, b"content")
+                .expect_err("renaming a temp file onto a directory must fail");
+            let message = err.to_string();
+
+            // The failure is a rename error, not an exhausted retry loop: only
+            // an AlreadyExists collision is retried.
+            assert!(
+                message.contains("Failed to rename onto"),
+                "unexpected error: {message}"
+            );
+            assert!(
+                !message.contains("Failed to create unique temporary file"),
+                "a non-AlreadyExists error must not be retried 100 times: {message}"
+            );
+            // The failed attempt must remove its temp file, leaving no litter.
+            let leftover: Vec<_> = fs::read_dir(temp_dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.contains(".tmp"))
+                .collect();
+            assert!(
+                leftover.is_empty(),
+                "failed writes must remove the temp file, found {leftover:?}"
             );
         }
     }
