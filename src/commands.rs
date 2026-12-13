@@ -2743,6 +2743,101 @@ mod tests {
         }
     }
 
+    mod token_refresh_lock_tests {
+        use super::*;
+
+        #[test]
+        fn dropping_lock_releases_exclusive_flock() {
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let path = temp_dir.path().join("refresh.lock");
+            let lock = acquire_token_refresh_lock_blocking(path.clone()).unwrap();
+            let probe = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+
+            assert!(
+                Fs4FileExt::try_lock(&probe).is_err(),
+                "lock must stay held while TokenRefreshLock lives"
+            );
+
+            drop(lock);
+
+            assert!(
+                Fs4FileExt::try_lock(&probe).is_ok(),
+                "dropping TokenRefreshLock must release the flock"
+            );
+        }
+    }
+
+    mod output_format_display_tests {
+        use super::*;
+
+        #[test]
+        fn display_matches_cli_names() {
+            assert_eq!(OutputFormat::Json.to_string(), "json");
+            assert_eq!(OutputFormat::Env.to_string(), "env");
+            assert_eq!(OutputFormat::Value.to_string(), "value");
+            assert_eq!(OutputFormat::Password.to_string(), "password");
+            assert_eq!(OutputFormat::Username.to_string(), "username");
+        }
+    }
+
+    mod message_helper_tests {
+        use super::*;
+
+        #[test]
+        fn login_org_summary_reports_one_org() {
+            assert_eq!(
+                login_org_summary(1),
+                Some("Found 1 organization(s).".to_string())
+            );
+        }
+
+        #[test]
+        fn login_org_summary_is_silent_without_orgs() {
+            assert_eq!(login_org_summary(0), None);
+        }
+
+        #[test]
+        fn unlock_success_message_counts_org_keys() {
+            assert_eq!(
+                unlock_success_message(1),
+                "Vault unlocked successfully! (1 organization keys decrypted)"
+            );
+        }
+
+        #[test]
+        fn unlock_success_message_without_org_keys() {
+            assert_eq!(unlock_success_message(0), "Vault unlocked successfully!");
+        }
+
+        #[test]
+        fn token_expiry_message_reports_hours_and_minutes() {
+            assert_eq!(
+                token_expiry_message(4_725, 1_000),
+                "Token expires in: 1h 2m"
+            );
+        }
+
+        #[test]
+        fn token_expiry_message_reports_expired_at_equal_timestamp() {
+            assert_eq!(
+                token_expiry_message(1_000, 1_000),
+                "Token: Expired (will refresh on next request)"
+            );
+        }
+
+        #[test]
+        fn token_expiry_message_reports_expired_before_now() {
+            assert_eq!(
+                token_expiry_message(999, 1_000),
+                "Token: Expired (will refresh on next request)"
+            );
+        }
+    }
+
     // Tests for sanitize_env_name
     mod sanitize_env_name_tests {
         use super::*;
@@ -3449,6 +3544,83 @@ mod tests {
 
             assert_eq!(output.username, None);
             assert_eq!(output.password.as_deref(), Some("secret"));
+        }
+
+        #[test]
+        fn test_interpolation_profile_includes_notes_uri_and_ssh_fields() {
+            let keys = test_crypto_keys();
+            let mut login = create_named_test_cipher("login-components", CipherType::Login, &keys);
+            login.notes = Some(encrypt_for_decrypt_cipher_test("secret notes", &keys));
+            login.cipher_data = Some(CipherData::Login(LoginData {
+                username: None,
+                password: None,
+                totp: None,
+                uris: Some(vec![UriData {
+                    uri: Some(encrypt_for_decrypt_cipher_test(
+                        "https://components.example.com",
+                        &keys,
+                    )),
+                    r#match: None,
+                }]),
+            }));
+
+            let uri_output = decrypt_cipher_with_profile(
+                &login,
+                &keys,
+                CipherDecryptionProfile::interpolation("uri"),
+            )
+            .unwrap();
+            assert_eq!(
+                uri_output.uri.as_deref(),
+                Some("https://components.example.com")
+            );
+
+            for component in ["notes", "note"] {
+                let notes_output = decrypt_cipher_with_profile(
+                    &login,
+                    &keys,
+                    CipherDecryptionProfile::interpolation(component),
+                )
+                .unwrap();
+                assert_eq!(notes_output.notes.as_deref(), Some("secret notes"));
+            }
+
+            let mut ssh = create_named_test_cipher("ssh-components", CipherType::SshKey, &keys);
+            ssh.cipher_data = Some(CipherData::SshKey(SshKeyData {
+                public_key: Some(encrypt_for_decrypt_cipher_test("ssh-ed25519 AAAA", &keys)),
+                private_key: Some(encrypt_for_decrypt_cipher_test("private-key-data", &keys)),
+                fingerprint: Some(encrypt_for_decrypt_cipher_test("SHA256:abc123", &keys)),
+            }));
+
+            for component in ["ssh_public_key", "public_key", "publickey"] {
+                let output = decrypt_cipher_with_profile(
+                    &ssh,
+                    &keys,
+                    CipherDecryptionProfile::interpolation(component),
+                )
+                .unwrap();
+                assert_eq!(output.ssh_public_key.as_deref(), Some("ssh-ed25519 AAAA"));
+            }
+
+            for component in ["ssh_private_key", "private_key", "privatekey"] {
+                let output = decrypt_cipher_with_profile(
+                    &ssh,
+                    &keys,
+                    CipherDecryptionProfile::interpolation(component),
+                )
+                .unwrap();
+                assert_eq!(output.ssh_private_key.as_deref(), Some("private-key-data"));
+            }
+
+            for component in ["ssh_fingerprint", "fingerprint"] {
+                let output = decrypt_cipher_with_profile(
+                    &ssh,
+                    &keys,
+                    CipherDecryptionProfile::interpolation(component),
+                )
+                .unwrap();
+                assert_eq!(output.ssh_fingerprint.as_deref(), Some("SHA256:abc123"));
+            }
         }
 
         #[test]
@@ -7771,6 +7943,10 @@ mod tests {
             let err = write_interpolated_output("rendered: true\n", Some(path.to_str().unwrap()))
                 .expect_err("rename onto an existing directory must fail");
 
+            assert!(
+                err.to_string()
+                    .contains("Failed to write interpolated output")
+            );
             assert!(
                 !format!("{err:#}").contains("Failed to create unique temporary output file"),
                 "rename failure must not retry as a temp-file collision: {err:#}"

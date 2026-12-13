@@ -1909,3 +1909,138 @@ async fn get_totp_supports_id_and_search_errors_without_changing_legacy_get() {
             "\"password\": \"legacy-password\"",
         ));
 }
+
+#[tokio::test]
+async fn get_json_output_is_newline_terminated() {
+    let ctx = TestContext::new();
+    let keys = test_crypto_keys();
+    let mock_server = MockServer::start().await;
+
+    let sync_response = serde_json::json!({
+        "ciphers": [
+            {
+                "id": "cipher-1",
+                "type": 1,
+                "name": encrypt_string_for_test("GitHub", &keys),
+                "login": {
+                    "username": encrypt_string_for_test("user", &keys),
+                    "password": encrypt_string_for_test("pass", &keys),
+                    "uris": null,
+                    "totp": null
+                },
+                "collectionIds": [],
+                "organizationId": null
+            }
+        ],
+        "folders": [],
+        "collections": [],
+        "profile": {
+            "id": "user-1",
+            "email": "user@example.com",
+            "organizations": []
+        }
+    });
+
+    Mock::given(method("GET"))
+        .and(path("/api/sync"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&sync_response))
+        .expect(1)
+        .mount(&mock_server)
+        .await;
+
+    ctx.write_config(&Config {
+        server: Some(mock_server.uri()),
+        access_token: Some("access-token".to_string()),
+        token_expiry: Some(i64::MAX),
+        ..Default::default()
+    })
+    .unwrap();
+    ctx.write_saved_user_keys(&keys).unwrap();
+
+    let output = ctx
+        .binary()
+        .arg("--allow-insecure-http")
+        .args(["get", "GitHub"])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "get should succeed");
+    assert!(
+        output.stdout.ends_with(b"\n"),
+        "JSON output must be newline-terminated: {:?}",
+        output.stdout
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["name"].as_str().unwrap_or(""), "GitHub");
+}
+
+#[tokio::test]
+async fn run_strips_inherited_credential_env_vars_from_child() {
+    let ctx = TestContext::new();
+    let keys = test_crypto_keys();
+    let mock_server = MockServer::start().await;
+
+    let sync_response = serde_json::json!({
+        "ciphers": [
+            {
+                "id": "cipher-1",
+                "type": 1,
+                "name": encrypt_string_for_test("Alpha", &keys),
+                "login": {
+                    "username": encrypt_string_for_test("alice", &keys),
+                    "password": encrypt_string_for_test("alpha-secret", &keys),
+                    "uris": null,
+                    "totp": null
+                },
+                "collectionIds": [],
+                "organizationId": null
+            }
+        ],
+        "folders": [],
+        "collections": [],
+        "profile": {
+            "id": "user-1",
+            "email": "user@example.com",
+            "organizations": []
+        }
+    });
+
+    Mock::given(method("GET"))
+        .and(path("/api/sync"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&sync_response))
+        .expect(1)
+        .mount(&mock_server)
+        .await;
+
+    ctx.write_config(&Config {
+        server: Some(mock_server.uri()),
+        access_token: Some("access-token".to_string()),
+        token_expiry: Some(i64::MAX),
+        ..Default::default()
+    })
+    .unwrap();
+    ctx.write_saved_user_keys(&keys).unwrap();
+
+    let output = ctx
+        .binary()
+        .env("VAULTWARDEN_LEAK", "vault-leak")
+        .env("BITWARDEN_LEAK", "bit-leak")
+        .arg("--allow-insecure-http")
+        .args([
+            "run",
+            "Alpha",
+            "--",
+            "sh",
+            "-c",
+            "printf '%s|%s' \"$VAULTWARDEN_LEAK\" \"$BITWARDEN_LEAK\"",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "run should succeed");
+    assert_eq!(
+        output.stdout, b"|",
+        "credential env vars must be stripped before spawning the child: {:?}",
+        output.stdout
+    );
+}
