@@ -25,6 +25,29 @@ fn unix_now() -> Result<i64> {
     system_time_to_unix_seconds(SystemTime::now())
 }
 
+fn login_org_summary(org_count: usize) -> Option<String> {
+    (org_count > 0).then(|| format!("Found {org_count} organization(s)."))
+}
+
+fn unlock_success_message(org_count: usize) -> String {
+    if org_count > 0 {
+        format!("Vault unlocked successfully! ({org_count} organization keys decrypted)")
+    } else {
+        "Vault unlocked successfully!".to_string()
+    }
+}
+
+fn token_expiry_message(expiry: i64, now: i64) -> String {
+    if expiry > now {
+        let remaining = expiry - now;
+        let hours = remaining / 3600;
+        let minutes = (remaining % 3600) / 60;
+        format!("Token expires in: {hours}h {minutes}m")
+    } else {
+        "Token: Expired (will refresh on next request)".to_string()
+    }
+}
+
 fn token_expiry_from_lifetime(now: i64, expires_in: i64) -> Result<i64> {
     if expires_in <= 0 {
         anyhow::bail!("Server returned invalid token lifetime: expires_in must be positive");
@@ -49,13 +72,11 @@ use crate::models::{
 };
 
 struct TokenRefreshLock {
+    #[allow(
+        dead_code,
+        reason = "file handle holds the flock until TokenRefreshLock drops"
+    )]
     file: File,
-}
-
-impl Drop for TokenRefreshLock {
-    fn drop(&mut self) {
-        drop(Fs4FileExt::unlock(&self.file));
-    }
 }
 
 async fn acquire_token_refresh_lock(config: &Config) -> Result<TokenRefreshLock> {
@@ -321,9 +342,8 @@ pub async fn login(
     }
 
     println!("Login successful!");
-    let org_count = config.org_keys.len();
-    if org_count > 0 {
-        println!("Found {org_count} organization(s).");
+    if let Some(summary) = login_org_summary(config.org_keys.len()) {
+        println!("{summary}");
     }
     println!("Run 'vaultwarden-cli unlock' to unlock the vault with your master password.");
     Ok(session.into_logged_in_locked())
@@ -411,12 +431,7 @@ pub async fn unlock(
         );
     }
 
-    let org_count = config.org_crypto_keys.len();
-    if org_count > 0 {
-        println!("Vault unlocked successfully! ({org_count} organization keys decrypted)");
-    } else {
-        println!("Vault unlocked successfully!");
-    }
+    println!("{}", unlock_success_message(config.org_crypto_keys.len()));
     Ok(Session {
         config,
         _state: std::marker::PhantomData,
@@ -487,14 +502,7 @@ pub fn status() -> Result<()> {
     // Check token expiry
     if let Some(expiry) = config.token_expiry {
         let now = unix_now()?;
-        if expiry > now {
-            let remaining = expiry - now;
-            let hours = remaining / 3600;
-            let minutes = (remaining % 3600) / 60;
-            println!("Token expires in: {hours}h {minutes}m");
-        } else {
-            println!("Token: Expired (will refresh on next request)");
-        }
+        println!("{}", token_expiry_message(expiry, now));
     }
 
     if config.is_unlocked() {
@@ -2023,7 +2031,7 @@ fn write_atomic_owner_only(path: &std::path::Path, content: &[u8]) -> Result<()>
         let temp_path = parent.join(format!(".{file_name}.{process_id}.{nonce}.{attempt}.tmp"));
         match write_atomic_owner_only_once(path, &temp_path, content) {
             Ok(()) => return Ok(()),
-            Err(err) if temp_path.exists() => {
+            Err(err) => {
                 drop(fs::remove_file(&temp_path));
                 if err
                     .downcast_ref::<io::Error>()
@@ -2033,7 +2041,6 @@ fn write_atomic_owner_only(path: &std::path::Path, content: &[u8]) -> Result<()>
                 }
                 return Err(err);
             }
-            Err(err) => return Err(err),
         }
     }
 
@@ -2566,8 +2573,8 @@ fn run_with_decrypted_outputs(
     // This is safer than env_clear() which breaks on Windows/macOS where child
     // processes rely on platform-specific variables (SYSTEMROOT, PATHEXT, etc.).
     let mut cmd = Command::new(&command[0]);
-    if command.len() > 1 {
-        cmd.args(&command[1..]);
+    if let Some(args) = command.get(1..) {
+        cmd.args(args);
     }
 
     // Strip *all* VAULTWARDEN_* and BITWARDEN_* variables from the child
@@ -2718,6 +2725,21 @@ mod tests {
             let seconds =
                 system_time_to_unix_seconds(UNIX_EPOCH + Duration::from_secs(1_234)).unwrap();
             assert_eq!(seconds, 1_234);
+        }
+
+        #[test]
+        fn unix_now_reports_current_epoch_seconds() {
+            let wall_clock = i64::try_from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            )
+            .unwrap();
+            let now = unix_now().unwrap();
+            assert!(now > 1_700_000_000, "unix_now must report a real timestamp");
+            assert!(now >= wall_clock - 1);
+            assert!(now <= wall_clock + 1);
         }
     }
 
@@ -2943,6 +2965,58 @@ mod tests {
             );
             assert_eq!(resolve_component(&output, "token").unwrap(), "tok-123");
             assert_eq!(resolve_component(&output, "TOKEN").unwrap(), "tok-123");
+        }
+
+        #[test]
+        fn test_resolve_component_returns_notes_and_ssh_fields() {
+            let output = CipherOutput {
+                id: "1".to_string(),
+                cipher_type: "ssh".to_string(),
+                name: "SSH".to_string(),
+                username: None,
+                password: None,
+                uri: None,
+                notes: Some("notes-value".to_string()),
+                fields: None,
+                ssh_public_key: Some("ssh-ed25519 AAAA".to_string()),
+                ssh_private_key: Some("private-key-data".to_string()),
+                ssh_fingerprint: Some("SHA256:abc123".to_string()),
+            };
+
+            assert_eq!(resolve_component(&output, "notes").unwrap(), "notes-value");
+            assert_eq!(resolve_component(&output, "note").unwrap(), "notes-value");
+            assert_eq!(
+                resolve_component(&output, "ssh_public_key").unwrap(),
+                "ssh-ed25519 AAAA"
+            );
+            assert_eq!(
+                resolve_component(&output, "public_key").unwrap(),
+                "ssh-ed25519 AAAA"
+            );
+            assert_eq!(
+                resolve_component(&output, "publickey").unwrap(),
+                "ssh-ed25519 AAAA"
+            );
+            assert_eq!(
+                resolve_component(&output, "ssh_private_key").unwrap(),
+                "private-key-data"
+            );
+            assert_eq!(
+                resolve_component(&output, "private_key").unwrap(),
+                "private-key-data"
+            );
+            assert_eq!(
+                resolve_component(&output, "privatekey").unwrap(),
+                "private-key-data"
+            );
+            assert_eq!(
+                resolve_component(&output, "ssh_fingerprint").unwrap(),
+                "SHA256:abc123"
+            );
+            assert_eq!(
+                resolve_component(&output, "fingerprint").unwrap(),
+                "SHA256:abc123"
+            );
         }
     }
 
@@ -3673,6 +3747,26 @@ mod tests {
 
             let result = logout();
             assert!(result.is_ok());
+        }
+
+        #[tokio::test]
+        async fn test_logout_keeps_config_when_only_server_is_set() {
+            let _guard = ENV_LOCK.lock().await;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _config_dir_override = set_temp_config_dir(&temp_dir);
+
+            let config = Config {
+                server: Some("https://vault.example.com".to_string()),
+                access_token: None,
+                ..Default::default()
+            };
+            config.save().unwrap();
+
+            let session = logout().unwrap();
+            assert_eq!(
+                session.config.server,
+                Some("https://vault.example.com".to_string())
+            );
         }
 
         #[tokio::test]
@@ -4460,6 +4554,42 @@ mod tests {
         }
 
         #[test]
+        fn test_output_matches_search_ssh_public_key() {
+            let output = CipherOutput {
+                id: "1".to_string(),
+                cipher_type: "ssh".to_string(),
+                name: "App".to_string(),
+                username: None,
+                password: None,
+                uri: None,
+                notes: None,
+                fields: None,
+                ssh_public_key: Some("ssh-ed25519 AAAA".to_string()),
+                ssh_private_key: None,
+                ssh_fingerprint: None,
+            };
+            assert!(output_matches_search(&output, "ed25519"));
+        }
+
+        #[test]
+        fn test_output_matches_search_ssh_fingerprint() {
+            let output = CipherOutput {
+                id: "1".to_string(),
+                cipher_type: "ssh".to_string(),
+                name: "App".to_string(),
+                username: None,
+                password: None,
+                uri: None,
+                notes: None,
+                fields: None,
+                ssh_public_key: None,
+                ssh_private_key: None,
+                ssh_fingerprint: Some("SHA256:abc123".to_string()),
+            };
+            assert!(output_matches_search(&output, "abc123"));
+        }
+
+        #[test]
         fn test_find_cipher_output_finds_match() {
             use crate::models::Cipher;
 
@@ -5059,6 +5189,198 @@ mod tests {
                 org_filter: None,
                 folder_filter: None,
                 collection_filter: Some("DZ1"),
+                info_only: false,
+                command: &[String::from("true")],
+                opts: &CommandOptions {
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    ..Default::default()
+                },
+            })
+            .await;
+
+            assert!(matches!(result, Ok(CommandOutcome::Success)));
+        }
+
+        #[tokio::test]
+        async fn test_run_with_folder_filter_resolves_encrypted_folder_name() {
+            let _guard = ENV_LOCK.lock().await;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _config_dir_override = set_temp_config_dir(&temp_dir);
+
+            let mock_server = MockServer::start().await;
+            let keys = test_crypto_keys();
+            let cipher = serde_json::json!({
+                "id": "cipher-1",
+                "type": 1,
+                "name": encrypt_for_interpolate_test("FolderItem", &keys),
+                "login": {
+                    "username": encrypt_for_interpolate_test("folder-user", &keys),
+                    "password": encrypt_for_interpolate_test("folder-pass", &keys),
+                    "uris": null,
+                    "totp": null
+                },
+                "folderId": "folder-2",
+                "collectionIds": [],
+                "organizationId": null
+            });
+            let sync_response = serde_json::json!({
+                "ciphers": [cipher],
+                "folders": [
+                    {
+                        "id": "folder-1",
+                        "name": encrypt_for_interpolate_test("Other", &keys)
+                    },
+                    {
+                        "id": "folder-2",
+                        "name": encrypt_for_interpolate_test("Projects", &keys)
+                    }
+                ],
+                "collections": [],
+                "profile": {
+                    "id": "user-1",
+                    "email": "user@example.com",
+                    "organizations": []
+                }
+            });
+            mount_sync_response(&mock_server, sync_response).await;
+            save_unlocked_test_config(&mock_server);
+
+            let result = run_with_secrets(RunOptions {
+                requested_items: &[],
+                search_by_uri: false,
+                org_filter: None,
+                folder_filter: Some("Projects"),
+                collection_filter: None,
+                info_only: false,
+                command: &[String::from("true")],
+                opts: &CommandOptions {
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    ..Default::default()
+                },
+            })
+            .await;
+
+            assert!(matches!(result, Ok(CommandOutcome::Success)));
+        }
+
+        #[tokio::test]
+        async fn test_run_with_folder_filter_reports_undecryptable_items() {
+            let _guard = ENV_LOCK.lock().await;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _config_dir_override = set_temp_config_dir(&temp_dir);
+
+            let mock_server = MockServer::start().await;
+            let keys = test_crypto_keys();
+            let good = serde_json::json!({
+                "id": "cipher-good",
+                "type": 1,
+                "name": encrypt_for_interpolate_test("GoodItem", &keys),
+                "login": {
+                    "username": encrypt_for_interpolate_test("good-user", &keys),
+                    "password": encrypt_for_interpolate_test("good-pass", &keys),
+                    "uris": null,
+                    "totp": null
+                },
+                "folderId": "folder-1",
+                "collectionIds": [],
+                "organizationId": null
+            });
+            let bad = serde_json::json!({
+                "id": "cipher-bad",
+                "type": 1,
+                "name": encrypt_for_interpolate_test("BadItem", &keys),
+                "login": {
+                    "username": encrypt_for_interpolate_test("bad-user", &keys),
+                    "password": encrypt_for_interpolate_test("bad-pass", &keys),
+                    "uris": null,
+                    "totp": null
+                },
+                "folderId": "folder-1",
+                "collectionIds": [],
+                "organizationId": "org-1"
+            });
+            let sync_response = serde_json::json!({
+                "ciphers": [good, bad],
+                "folders": [{
+                    "id": "folder-1",
+                    "name": "ignored-for-id-match"
+                }],
+                "collections": [],
+                "profile": {
+                    "id": "user-1",
+                    "email": "user@example.com",
+                    "organizations": []
+                }
+            });
+            mount_sync_response(&mock_server, sync_response).await;
+            save_unlocked_test_config(&mock_server);
+
+            let err = run_with_secrets(RunOptions {
+                requested_items: &[],
+                search_by_uri: false,
+                org_filter: None,
+                folder_filter: Some("folder-1"),
+                collection_filter: None,
+                info_only: false,
+                command: &[String::from("true")],
+                opts: &CommandOptions {
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    ..Default::default()
+                },
+            })
+            .await
+            .expect_err("folder-filtered run must report undecryptable items");
+
+            let message = err.to_string();
+            assert!(message.contains("filtered run could not decrypt 1 selected item(s)"));
+            assert!(message.contains("cipher-bad"));
+            assert!(message.contains("Organization key not available for org org-1"));
+        }
+
+        #[tokio::test]
+        async fn test_run_with_folder_filter_succeeds_when_all_items_decrypt() {
+            let _guard = ENV_LOCK.lock().await;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _config_dir_override = set_temp_config_dir(&temp_dir);
+
+            let mock_server = MockServer::start().await;
+            let keys = test_crypto_keys();
+            let cipher = serde_json::json!({
+                "id": "cipher-1",
+                "type": 1,
+                "name": encrypt_for_interpolate_test("FolderItem", &keys),
+                "login": {
+                    "username": encrypt_for_interpolate_test("folder-user", &keys),
+                    "password": encrypt_for_interpolate_test("folder-pass", &keys),
+                    "uris": null,
+                    "totp": null
+                },
+                "folderId": "folder-1",
+                "collectionIds": [],
+                "organizationId": null
+            });
+            let sync_response = serde_json::json!({
+                "ciphers": [cipher],
+                "folders": [{
+                    "id": "folder-1",
+                    "name": "ignored-for-id-match"
+                }],
+                "collections": [],
+                "profile": {
+                    "id": "user-1",
+                    "email": "user@example.com",
+                    "organizations": []
+                }
+            });
+            mount_sync_response(&mock_server, sync_response).await;
+            save_unlocked_test_config(&mock_server);
+
+            let result = run_with_secrets(RunOptions {
+                requested_items: &[],
+                search_by_uri: false,
+                org_filter: None,
+                folder_filter: Some("folder-1"),
+                collection_filter: None,
                 info_only: false,
                 command: &[String::from("true")],
                 opts: &CommandOptions {
@@ -5896,6 +6218,211 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn test_get_json_by_id_requires_plaintext_opt_in() {
+            let _guard = ENV_LOCK.lock().await;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _config_dir_override = set_temp_config_dir(&temp_dir);
+
+            let mock_server = MockServer::start().await;
+            let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
+            let sync_response = serde_json::json!({
+                "ciphers": [
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                ],
+                "folders": [],
+                "collections": [],
+                "profile": {
+                    "id": "user-1",
+                    "email": "user@example.com",
+                    "organizations": []
+                }
+            });
+
+            Mock::given(method("GET"))
+                .and(path("/api/ciphers/cipher-1"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(sync_response["ciphers"][0].clone()),
+                )
+                .expect(1)
+                .mount(&mock_server)
+                .await;
+
+            let config = Config {
+                server: Some(mock_server.uri()),
+                access_token: Some("token".to_string()),
+                token_expiry: Some(i64::MAX),
+                email: Some("user@example.com".to_string()),
+                crypto_keys: Some(keys),
+                ..Default::default()
+            };
+            config.save().unwrap();
+            config.save_keys().unwrap();
+
+            let err = get(
+                "cipher-1",
+                OutputFormat::Json,
+                None,
+                None,
+                &CommandOptions {
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("JSON output without opt-in must be rejected");
+
+            assert!(err.to_string().contains("Plaintext JSON output"));
+        }
+
+        #[tokio::test]
+        async fn test_get_json_by_name_requires_plaintext_opt_in() {
+            let _guard = ENV_LOCK.lock().await;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _config_dir_override = set_temp_config_dir(&temp_dir);
+
+            let mock_server = MockServer::start().await;
+            let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
+            let sync_response = serde_json::json!({
+                "ciphers": [
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                ],
+                "folders": [],
+                "collections": [],
+                "profile": {
+                    "id": "user-1",
+                    "email": "user@example.com",
+                    "organizations": []
+                }
+            });
+
+            Mock::given(method("GET"))
+                .and(path("/api/sync"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&sync_response))
+                .expect(1)
+                .mount(&mock_server)
+                .await;
+
+            let config = Config {
+                server: Some(mock_server.uri()),
+                access_token: Some("token".to_string()),
+                token_expiry: Some(i64::MAX),
+                email: Some("user@example.com".to_string()),
+                crypto_keys: Some(keys),
+                ..Default::default()
+            };
+            config.save().unwrap();
+            config.save_keys().unwrap();
+
+            let err = get(
+                "GitHub",
+                OutputFormat::Json,
+                None,
+                None,
+                &CommandOptions {
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("JSON output without opt-in must be rejected");
+
+            assert!(err.to_string().contains("Plaintext JSON output"));
+        }
+
+        #[tokio::test]
+        async fn test_get_with_collection_filter_does_not_fetch_api_by_id() {
+            let _guard = ENV_LOCK.lock().await;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _config_dir_override = set_temp_config_dir(&temp_dir);
+
+            let mock_server = MockServer::start().await;
+            let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
+
+            let mut filtered_cipher = make_encrypted_login(
+                "cipher-1",
+                "GitHub",
+                "user",
+                "pass",
+                "https://github.com",
+                &keys,
+            );
+            filtered_cipher["collectionIds"] = serde_json::json!(["collection-1"]);
+            let api_only_cipher = make_encrypted_login(
+                "cipher-2",
+                "ApiOnly",
+                "api-user",
+                "api-pass",
+                "https://api.example.com",
+                &keys,
+            );
+            let sync_response = serde_json::json!({
+                "ciphers": [],
+                "folders": [],
+                "collections": [
+                    {
+                        "id": "collection-1",
+                        "name": "ignored-for-id-match",
+                        "organizationId": "org-1"
+                    }
+                ],
+                "profile": {
+                    "id": "user-1",
+                    "email": "user@example.com",
+                    "organizations": []
+                }
+            });
+            let ciphers_response = serde_json::json!({
+                "object": "list",
+                "data": [filtered_cipher]
+            });
+
+            Mock::given(method("GET"))
+                .and(path("/api/sync"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&sync_response))
+                .expect(1)
+                .mount(&mock_server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/ciphers/cipher-2"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&api_only_cipher))
+                .mount(&mock_server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/ciphers"))
+                .and(query_param("collectionId", "collection-1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&ciphers_response))
+                .expect(1)
+                .mount(&mock_server)
+                .await;
+
+            let config = Config {
+                server: Some(mock_server.uri()),
+                access_token: Some("token".to_string()),
+                token_expiry: Some(i64::MAX),
+                email: Some("user@example.com".to_string()),
+                crypto_keys: Some(keys),
+                ..Default::default()
+            };
+            config.save().unwrap();
+            config.save_keys().unwrap();
+
+            let err = get(
+                "cipher-2",
+                OutputFormat::Env,
+                None,
+                Some("collection-1".to_string()),
+                &CommandOptions {
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("collection-filtered get must not use the API id lookup");
+
+            assert!(err.to_string().contains("not found"));
+        }
+
+        #[tokio::test]
         async fn test_get_by_name() {
             let _guard = ENV_LOCK.lock().await;
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -6463,6 +6990,59 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn test_get_by_uri_env_format_skips_plaintext_json_check() {
+            let _guard = ENV_LOCK.lock().await;
+            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _config_dir_override = set_temp_config_dir(&temp_dir);
+
+            let mock_server = MockServer::start().await;
+            let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
+
+            let sync_response = serde_json::json!({
+                "ciphers": [
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                ],
+                "folders": [],
+                "collections": [],
+                "profile": {
+                    "id": "user-1",
+                    "email": "user@example.com",
+                    "organizations": []
+                }
+            });
+
+            Mock::given(method("GET"))
+                .and(path("/api/sync"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&sync_response))
+                .mount(&mock_server)
+                .await;
+
+            let config = Config {
+                server: Some(mock_server.uri()),
+                access_token: Some("token".to_string()),
+                token_expiry: Some(i64::MAX),
+                email: Some("user@example.com".to_string()),
+                crypto_keys: Some(keys),
+                ..Default::default()
+            };
+            config.save().unwrap();
+            config.save_keys().unwrap();
+
+            let result = get_by_uri(
+                "github.com",
+                OutputFormat::Env,
+                None,
+                None,
+                &CommandOptions {
+                    allow_insecure_http: HttpPolicy::AllowInsecure,
+                    ..Default::default()
+                },
+            )
+            .await;
+            assert!(result.is_ok());
+        }
+
+        #[tokio::test]
         async fn test_get_by_uri_not_found() {
             let _guard = ENV_LOCK.lock().await;
             let temp_dir = tempfile::TempDir::new().unwrap();
@@ -6634,7 +7214,7 @@ mod tests {
                 ..Default::default()
             };
 
-            let token = ensure_valid_token(&mut config, HttpPolicy::AllowInsecure)
+            let token = ensure_valid_token(&mut config, HttpPolicy::AllowInsecure) // secrets-ignore: test fixture
                 .await
                 .unwrap(); // secrets-ignore: test fixture
             assert_eq!(token, "new-token");
@@ -7180,6 +7760,32 @@ mod tests {
                     .contains("Failed to write interpolated output to")
             );
             assert!(err.to_string().contains("missing/config.yml"));
+        }
+
+        #[test]
+        fn test_write_interpolated_output_cleans_temp_file_and_reports_rename_error() {
+            let temp_dir = TempDir::new().unwrap();
+            let path = temp_dir.path().join("existing-directory");
+            fs::create_dir(&path).unwrap();
+
+            let err = write_interpolated_output("rendered: true\n", Some(path.to_str().unwrap()))
+                .expect_err("rename onto an existing directory must fail");
+
+            assert!(
+                !format!("{err:#}").contains("Failed to create unique temporary output file"),
+                "rename failure must not retry as a temp-file collision: {err:#}"
+            );
+
+            let leftovers: Vec<_> = fs::read_dir(temp_dir.path())
+                .unwrap()
+                .filter_map(std::result::Result::ok)
+                .map(|entry| entry.file_name())
+                .filter(|name| name.to_string_lossy().contains(".tmp"))
+                .collect();
+            assert!(
+                leftovers.is_empty(),
+                "temporary files left behind after failed rename: {leftovers:?}"
+            );
         }
 
         #[test]
