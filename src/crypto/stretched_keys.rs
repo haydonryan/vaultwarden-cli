@@ -108,6 +108,20 @@ pub mod tests {
     }
 
     #[test]
+    fn test_debug_redacts_key_material() {
+        let mk = MasterKey::derive(
+            "p4ss",
+            "user@example.com",
+            KdfIterations::new(100_000).expect("non-zero iterations"),
+        );
+        let s = mk.stretch().unwrap();
+        assert_eq!(
+            format!("{s:?}"),
+            "StretchedKeys { enc_key: \"[REDACTED]\", mac_key: \"[REDACTED]\" }"
+        );
+    }
+
+    #[test]
     fn test_keys_are_32_bytes() {
         let mk = MasterKey::derive(
             "p4ss",

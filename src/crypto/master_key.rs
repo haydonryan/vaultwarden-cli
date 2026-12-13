@@ -264,6 +264,34 @@ pub mod tests {
     }
 
     #[test]
+    fn test_from_kdf_iterations_preserves_value() {
+        let kdf = KdfIterations::new(123_456).expect("non-zero iterations");
+        assert_eq!(u32::from(kdf), 123_456);
+        assert_eq!(u32::from(KdfIterations::default()), 600_000);
+    }
+
+    #[test]
+    fn test_debug_redacts_key_material() {
+        let key = MasterKey::derive(
+            "password123",
+            "test@example.com",
+            KdfIterations::new(100_000).expect("non-zero iterations"),
+        );
+        assert_eq!(format!("{key:?}"), "MasterKey(\"[REDACTED]\")");
+    }
+
+    #[test]
+    fn test_len_and_is_empty() {
+        let key = MasterKey::derive(
+            "password123",
+            "test@example.com",
+            KdfIterations::new(100_000).expect("non-zero iterations"),
+        );
+        assert_eq!(key.len(), 32);
+        assert!(!key.is_empty());
+    }
+
+    #[test]
     fn test_decrypt_symmetric_key_integration() {
         let mk = MasterKey::derive(
             "testpassword",
