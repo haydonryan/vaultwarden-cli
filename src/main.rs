@@ -289,7 +289,9 @@ fn result_exit_code(result: &Result<commands::CommandOutcome>) -> i32 {
 fn subcommand_args<'a>(raw: &'a [&'a str], subcommand: &str) -> Vec<&'a str> {
     let mut i = 1;
     while i < raw.len() && raw[i].starts_with('-') && raw[i] != "--" {
-        i += 1;
+        // `saturating_add` keeps the index bounded without the `+=` mutants that
+        // become an infinite loop when mutated to `*=` (cargo-mutants timeout).
+        i = i.saturating_add(1);
     }
     let start = if i < raw.len() && raw[i] == subcommand {
         i + 1
@@ -688,6 +690,63 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_subcommand_args_skips_multiple_global_flags() {
+        assert_eq!(
+            subcommand_args(
+                &[
+                    "vaultwarden-cli",
+                    "--allow-insecure-http",
+                    "--allow-insecure-mac",
+                    "run",
+                    "target-item",
+                ],
+                "run",
+            ),
+            vec!["target-item"]
+        );
+    }
+
+    #[test]
+    fn test_subcommand_args_returns_empty_for_program_name_only() {
+        assert_eq!(
+            subcommand_args(&["vaultwarden-cli"], "run"),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn test_subcommand_args_returns_token_when_it_is_not_the_subcommand() {
+        assert_eq!(
+            subcommand_args(&["vaultwarden-cli", "status"], "run"),
+            vec!["status"]
+        );
+    }
+
+    #[test]
+    fn test_subcommand_args_returns_empty_when_subcommand_is_last() {
+        assert_eq!(
+            subcommand_args(&["vaultwarden-cli", "run"], "run"),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn test_subcommand_args_returns_args_after_subcommand() {
+        assert_eq!(
+            subcommand_args(&["vaultwarden-cli", "run", "extra"], "run"),
+            vec!["extra"]
+        );
+    }
+
+    #[test]
+    fn test_subcommand_args_keeps_separator_and_trailing_args() {
+        assert_eq!(
+            subcommand_args(&["vaultwarden-cli", "--", "run", "--name"], "run"),
+            vec!["--", "run", "--name"]
+        );
+    }
+
     #[tokio::test]
     async fn test_run_cli_dispatches_status_success() {
         let _env = TestEnv::new();
@@ -784,6 +843,58 @@ mod tests {
         let err = err.to_string();
         assert_ne!(err, "");
         assert!(err.to_lowercase().contains("uri"));
+    }
+
+    #[tokio::test]
+    async fn test_run_cli_get_totp_rejects_password_flag() {
+        let _env = TestEnv::new();
+        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--password"]);
+
+        let err = run_cli(cli, &raw).await.unwrap_err();
+
+        assert!(
+            err.to_string()
+                .contains("get totp does not support legacy get output or scope options")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_run_cli_get_totp_rejects_non_json_format() {
+        let _env = TestEnv::new();
+        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--format", "env"]);
+
+        let err = run_cli(cli, &raw).await.unwrap_err();
+
+        assert!(
+            err.to_string()
+                .contains("get totp does not support legacy get output or scope options")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_run_cli_get_totp_rejects_org_scope() {
+        let _env = TestEnv::new();
+        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--org", "team"]);
+
+        let err = run_cli(cli, &raw).await.unwrap_err();
+
+        assert!(
+            err.to_string()
+                .contains("get totp does not support legacy get output or scope options")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_run_cli_get_totp_rejects_collection_scope() {
+        let _env = TestEnv::new();
+        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--collection", "vault"]);
+
+        let err = run_cli(cli, &raw).await.unwrap_err();
+
+        assert!(
+            err.to_string()
+                .contains("get totp does not support legacy get output or scope options")
+        );
     }
 
     #[tokio::test]
