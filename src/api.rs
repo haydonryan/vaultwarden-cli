@@ -646,4 +646,135 @@ mod tests {
         assert_eq!(received.len(), 1);
         assert_eq!(received[0].url.path(), format!("/api/ciphers/{encoded}"));
     }
+
+    fn json_padded_to(value: &serde_json::Value, len: usize) -> String {
+        let mut body = serde_json::to_string(value).expect("serialize json");
+        assert!(body.len() <= len, "base json exceeds the padding target");
+        body.push_str(&" ".repeat(len - body.len()));
+        body
+    }
+
+    #[tokio::test]
+    async fn accepts_success_response_body_above_weakened_constant() {
+        // `API_SUCCESS_BODY_LIMIT_BYTES` is `16 * 1024 * 1024`. Mutating either
+        // multiplication into an addition yields a bound far below the real one
+        // (1_048_592 or 17_408 bytes). A valid success body just above those
+        // weakened bounds must still deserialize.
+        let server = MockServer::start().await;
+        let body = json_padded_to(
+            &serde_json::json!({
+                "ciphers": [],
+                "folders": [],
+                "collections": [],
+                "profile": {
+                    "id": "user-1",
+                    "email": "user@example.com",
+                    "organizations": []
+                }
+            }),
+            1_048_593,
+        );
+        Mock::given(method("GET"))
+            .and(path("/api/sync"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        let sync = client
+            .get_json::<SyncResponse>("/api/sync", "token", "sync", "sync", "sync response")
+            .await
+            .expect("a success body above the weakened bound should deserialize");
+
+        assert!(sync.ciphers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn accepts_token_response_body_above_weakened_constant() {
+        // `API_TOKEN_RESPONSE_BODY_LIMIT_BYTES` is `1024 * 1024`; mutating it to
+        // `1024 + 1024` yields a 2_048-byte bound. A valid token body above that
+        // weakened bound must still deserialize.
+        let server = MockServer::start().await;
+        let body = json_padded_to(
+            &serde_json::json!({
+                "access_token": "access-token",
+                "expires_in": 1800,
+                "token_type": "Bearer",
+                "refresh_token": "refresh-token"
+            }),
+            3_000,
+        );
+        Mock::given(method("POST"))
+            .and(path("/identity/connect/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        let token = client
+            .login("client-id", "client-secret")
+            .await
+            .expect("a token body above the weakened bound should deserialize");
+
+        assert_eq!(token.access_token, "access-token");
+    }
+
+    #[tokio::test]
+    async fn error_body_exactly_at_limit_is_not_marked_truncated() {
+        // A body of exactly `API_ERROR_BODY_LIMIT_BYTES` bytes fits the bound
+        // exactly; only bodies beyond it are truncated and marked.
+        let server = MockServer::start().await;
+        let body = "A".repeat(API_ERROR_BODY_LIMIT_BYTES);
+        Mock::given(method("POST"))
+            .and(path("/identity/connect/token"))
+            .respond_with(ResponseTemplate::new(500).set_body_string(body.clone()))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        let err = client
+            .login("client-id", "client-secret")
+            .await
+            .unwrap_err();
+        let message = err.to_string();
+
+        assert!(
+            message.contains(&body),
+            "expected the full exactly-sized body, got: {message}"
+        );
+        assert!(
+            !message.contains("[truncated"),
+            "an exactly-sized error body must not be marked truncated: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn accepts_token_response_body_exactly_at_limit() {
+        // A token body of exactly `API_TOKEN_RESPONSE_BODY_LIMIT_BYTES` bytes is
+        // within the bound and must be accepted; rejecting it would turn the
+        // inclusive limit into an exclusive one.
+        let server = MockServer::start().await;
+        let body = json_padded_to(
+            &serde_json::json!({
+                "access_token": "access-token",
+                "expires_in": 1800,
+                "token_type": "Bearer",
+                "refresh_token": "refresh-token"
+            }),
+            API_TOKEN_RESPONSE_BODY_LIMIT_BYTES,
+        );
+        Mock::given(method("POST"))
+            .and(path("/identity/connect/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let client = client_for(&server);
+        let token = client
+            .login("client-id", "client-secret")
+            .await
+            .expect("an exactly-sized token body is within the limit");
+
+        assert_eq!(token.access_token, "access-token");
+    }
 }
