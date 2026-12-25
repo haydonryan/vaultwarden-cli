@@ -27,7 +27,7 @@ sha2 = "0.11"
 hmac = "0.13"
 pbkdf2 = { version = "0.13", features = ["sha2"] }
 sha1 = "0.11"
-rpassword = "7.5"
+rpassword = "8.0"
 rsa = { version = "0.10.0", features = ["getrandom", "sha1"] }
 zeroize = { version = "1.9", features = ["derive"] }
 fs4 = "1.1"
