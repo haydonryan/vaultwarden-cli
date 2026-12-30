@@ -1,11 +1,4 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "integration tests use unwrap/expect/panic for assertion setup"
-)]
-
-mod support;
+pub mod support;
 
 use support::TestContext;
 use vaultwarden_cli::api::{ApiClient, HttpPolicy};
@@ -15,7 +8,7 @@ use wiremock::matchers::{body_string_contains, header, method, path, query_param
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
-async fn api_client_new_trims_trailing_slash_for_requests() {
+async fn api_client_new_trims_trailing_slash_for_requests() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -25,28 +18,32 @@ async fn api_client_new_trims_trailing_slash_for_requests() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(
-        &format!("{}/", mock_server.uri()),
-        HttpPolicy::AllowInsecure,
-    )
-    .unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(
+            &format!("{}/", mock_server.uri()),
+            HttpPolicy::AllowInsecure,
+        ),
+        "unwrap",
+    )?;
 
-    let is_alive = client.check_server().await.unwrap();
+    let is_alive = anyhow::Context::context(client.check_server().await, "unwrap")?;
     assert!(is_alive);
+    Ok(())
 }
 
 #[test]
-fn api_client_from_config_requires_server() {
+fn api_client_from_config_requires_server() -> anyhow::Result<()> {
     let config = Config::default();
 
     let Err(err) = ApiClient::from_config(&config) else {
-        panic!("missing server");
+        return Err(anyhow::anyhow!("missing server"));
     };
     assert!(err.to_string().contains("No server configured"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_from_config_uses_server_from_config() {
+async fn api_client_from_config_uses_server_from_config() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -61,20 +58,25 @@ async fn api_client_from_config_uses_server_from_config() {
         ..Default::default()
     };
 
-    let client = ApiClient::from_config_with_flags(&config, HttpPolicy::AllowInsecure).unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::from_config_with_flags(&config, HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
 
-    let is_alive = client.check_server().await.unwrap();
+    let is_alive = anyhow::Context::context(client.check_server().await, "unwrap")?;
     assert!(is_alive);
+    Ok(())
 }
 
 #[test]
-fn support_test_context_builds_binary_command() {
-    let ctx = TestContext::new();
+fn support_test_context_builds_binary_command() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let _cmd = ctx.binary();
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_login_sends_expected_form_fields() {
+async fn api_client_login_sends_expected_form_fields() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let response = serde_json::json!({
         "access_token": "access-token",
@@ -100,16 +102,21 @@ async fn api_client_login_sends_expected_form_fields() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let token = client.login("test-client", "test-secret").await.unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let token =
+        anyhow::Context::context(client.login("test-client", "test-secret").await, "unwrap")?;
 
     assert_eq!(token.access_token, "access-token");
     assert_eq!(token.refresh_token.as_deref(), Some("refresh-token"));
     assert_eq!(token.kdf_iterations, Some(600_000));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_login_surfaces_non_success_responses() {
+async fn api_client_login_surfaces_non_success_responses() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("POST"))
@@ -122,19 +129,23 @@ async fn api_client_login_surfaces_non_success_responses() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let err = client
-        .login("bad-client", "bad-secret")
-        .await
-        .expect_err("login should fail");
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let err = anyhow::Context::context(
+        client.login("bad-client", "bad-secret").await.err(),
+        "login should fail",
+    )?;
 
     let message = err.to_string();
     assert!(message.contains("Login failed (400 Bad Request)"));
     assert!(message.contains("invalid_grant"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_error_bodies_are_bounded_and_marked_truncated() {
+async fn api_client_error_bodies_are_bounded_and_marked_truncated() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let body = format!("{}TAIL-SHOULD-NOT-APPEAR", "A".repeat(5000));
 
@@ -145,20 +156,24 @@ async fn api_client_error_bodies_are_bounded_and_marked_truncated() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let err = client
-        .login("bad-client", "bad-secret")
-        .await
-        .expect_err("login should fail");
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let err = anyhow::Context::context(
+        client.login("bad-client", "bad-secret").await.err(),
+        "login should fail",
+    )?;
 
     let message = err.to_string();
     assert!(message.contains("Login failed (500 Internal Server Error)"));
     assert!(message.contains("[truncated after 4096 bytes]"));
     assert!(!message.contains("TAIL-SHOULD-NOT-APPEAR"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_error_bodies_escape_control_characters() {
+async fn api_client_error_bodies_escape_control_characters() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let body = "bad\u{1b}[31m\nline\u{0}end";
 
@@ -169,21 +184,23 @@ async fn api_client_error_bodies_escape_control_characters() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let err = client
-        .sync("access-token")
-        .await
-        .expect_err("sync should fail");
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let err =
+        anyhow::Context::context(client.sync("access-token").await.err(), "sync should fail")?;
 
     let message = err.to_string();
     assert!(message.contains("Sync failed (503 Service Unavailable)"));
     assert!(message.contains(r"bad\u{1b}[31m\nline\u{0}end"));
     assert!(!message.contains('\u{1b}'));
     assert!(!message.contains('\0'));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_login_reports_malformed_json() {
+async fn api_client_login_reports_malformed_json() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("POST"))
@@ -193,17 +210,21 @@ async fn api_client_login_reports_malformed_json() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let err = client
-        .login("test-client", "test-secret")
-        .await
-        .expect_err("parse should fail");
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let err = anyhow::Context::context(
+        client.login("test-client", "test-secret").await.err(),
+        "parse should fail",
+    )?;
 
     assert!(err.to_string().contains("Failed to parse token response"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_refresh_token_sends_expected_form_fields() {
+async fn api_client_refresh_token_sends_expected_form_fields() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let response = serde_json::json!({
         "access_token": "new-access-token",
@@ -221,16 +242,21 @@ async fn api_client_refresh_token_sends_expected_form_fields() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let token = client.refresh_token("old-refresh-token").await.unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let token =
+        anyhow::Context::context(client.refresh_token("old-refresh-token").await, "unwrap")?;
 
     assert_eq!(token.access_token, "new-access-token");
     assert_eq!(token.refresh_token.as_deref(), Some("new-refresh-token"));
     assert_eq!(token.expires_in, 1800);
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_refresh_token_surfaces_non_success_responses() {
+async fn api_client_refresh_token_surfaces_non_success_responses() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("POST"))
@@ -240,19 +266,23 @@ async fn api_client_refresh_token_surfaces_non_success_responses() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let err = client
-        .refresh_token("expired-refresh-token")
-        .await
-        .expect_err("refresh should fail");
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let err = anyhow::Context::context(
+        client.refresh_token("expired-refresh-token").await.err(),
+        "refresh should fail",
+    )?;
 
     let message = err.to_string();
     assert!(message.contains("Token refresh failed (401 Unauthorized)"));
     assert!(message.contains("invalid_token"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_refresh_token_reports_malformed_json() {
+async fn api_client_refresh_token_reports_malformed_json() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("POST"))
@@ -262,17 +292,21 @@ async fn api_client_refresh_token_reports_malformed_json() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let err = client
-        .refresh_token("refresh-token")
-        .await
-        .expect_err("parse should fail");
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let err = anyhow::Context::context(
+        client.refresh_token("refresh-token").await.err(),
+        "parse should fail",
+    )?;
 
     assert!(err.to_string().contains("Failed to parse token response"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_sync_sends_bearer_token_and_parses_response() {
+async fn api_client_sync_sends_bearer_token_and_parses_response() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let response = serde_json::json!({
         "Ciphers": [
@@ -306,15 +340,19 @@ async fn api_client_sync_sends_bearer_token_and_parses_response() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let sync = client.sync("access-token").await.unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let sync = anyhow::Context::context(client.sync("access-token").await, "unwrap")?;
 
     assert_eq!(sync.ciphers.len(), 1);
     assert_eq!(sync.profile.email, "user@example.com");
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_sync_surfaces_non_success_responses() {
+async fn api_client_sync_surfaces_non_success_responses() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -324,19 +362,21 @@ async fn api_client_sync_surfaces_non_success_responses() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let err = client
-        .sync("access-token")
-        .await
-        .expect_err("sync should fail");
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let err =
+        anyhow::Context::context(client.sync("access-token").await.err(), "sync should fail")?;
 
     let message = err.to_string();
     assert!(message.contains("Sync failed (403 Forbidden)"));
     assert!(message.contains("forbidden"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_sync_reports_malformed_json() {
+async fn api_client_sync_reports_malformed_json() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -346,17 +386,19 @@ async fn api_client_sync_reports_malformed_json() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let err = client
-        .sync("access-token")
-        .await
-        .expect_err("parse should fail");
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let err =
+        anyhow::Context::context(client.sync("access-token").await.err(), "parse should fail")?;
 
     assert!(err.to_string().contains("Failed to parse sync response"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_ciphers_sends_bearer_token_and_parses_response() {
+async fn api_client_ciphers_sends_bearer_token_and_parses_response() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let response = serde_json::json!({
         "object": "list",
@@ -382,8 +424,11 @@ async fn api_client_ciphers_sends_bearer_token_and_parses_response() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let ciphers = client.ciphers("access-token").await.unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let ciphers = anyhow::Context::context(client.ciphers("access-token").await, "unwrap")?;
 
     assert_eq!(ciphers.data.len(), 1);
     assert_eq!(ciphers.data[0].id, "cipher-ssh");
@@ -400,10 +445,11 @@ async fn api_client_ciphers_sends_bearer_token_and_parses_response() {
             .as_ref()
             .is_some_and(|cd| matches!(cd, CipherData::SshKey(_)))
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_cipher_by_id_sends_bearer_token_and_parses_response() {
+async fn api_client_cipher_by_id_sends_bearer_token_and_parses_response() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let response = serde_json::json!({
         "id": "cipher-ssh",
@@ -424,11 +470,14 @@ async fn api_client_cipher_by_id_sends_bearer_token_and_parses_response() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let cipher = client
-        .cipher_by_id("access-token", "cipher-ssh")
-        .await
-        .unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let cipher = anyhow::Context::context(
+        client.cipher_by_id("access-token", "cipher-ssh").await,
+        "unwrap",
+    )?;
 
     assert_eq!(cipher.id, "cipher-ssh");
     assert_eq!(
@@ -444,10 +493,11 @@ async fn api_client_cipher_by_id_sends_bearer_token_and_parses_response() {
             .as_ref()
             .is_some_and(|cd| matches!(cd, CipherData::SshKey(_)))
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_ciphers_filtered_sends_query_params() {
+async fn api_client_ciphers_filtered_sends_query_params() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let response = serde_json::json!({
         "object": "list",
@@ -465,22 +515,28 @@ async fn api_client_ciphers_filtered_sends_query_params() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let ciphers = client
-        .ciphers_filtered(
-            "access-token",
-            Some("org-1"),
-            Some("col-1"),
-            Some(CipherType::SshKey),
-        )
-        .await
-        .unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let ciphers = anyhow::Context::context(
+        client
+            .ciphers_filtered(
+                "access-token",
+                Some("org-1"),
+                Some("col-1"),
+                Some(CipherType::SshKey),
+            )
+            .await,
+        "unwrap",
+    )?;
 
     assert!(ciphers.data.is_empty());
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_check_server_returns_false_for_non_success_status() {
+async fn api_client_check_server_returns_false_for_non_success_status() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -490,27 +546,31 @@ async fn api_client_check_server_returns_false_for_non_success_status() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let is_alive = client.check_server().await.unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let is_alive = anyhow::Context::context(client.check_server().await, "unwrap")?;
 
     assert!(!is_alive);
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_check_server_reports_transport_errors() {
-    let client =
-        ApiClient::new_with_flags("http://127.0.0.1:9", HttpPolicy::AllowInsecure).unwrap();
+async fn api_client_check_server_reports_transport_errors() -> anyhow::Result<()> {
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags("http://127.0.0.1:9", HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
 
-    let err = client
-        .check_server()
-        .await
-        .expect_err("transport should fail");
+    let err = anyhow::Context::context(client.check_server().await.err(), "transport should fail")?;
 
     assert!(err.to_string().contains("Failed to check server status"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn api_client_sends_client_identification_headers() {
+async fn api_client_sends_client_identification_headers() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
 
     // The mock only matches when the request carries both client-identification
@@ -532,8 +592,12 @@ async fn api_client_sends_client_identification_headers() {
         .mount(&mock_server)
         .await;
 
-    let client = ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure).unwrap();
-    let is_alive = client.check_server().await.unwrap();
+    let client = anyhow::Context::context(
+        ApiClient::new_with_flags(&mock_server.uri(), HttpPolicy::AllowInsecure),
+        "unwrap",
+    )?;
+    let is_alive = anyhow::Context::context(client.check_server().await, "unwrap")?;
 
     assert!(is_alive);
+    Ok(())
 }

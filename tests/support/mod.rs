@@ -1,11 +1,3 @@
-#![allow(
-    dead_code,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "integration test helpers use unwrap/expect/panic for assertion setup"
-)]
-
 use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use anyhow::{Context, Result};
 use assert_cmd::Command;
@@ -21,11 +13,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tempfile::TempDir;
 use vaultwarden_cli::config::Config;
 use vaultwarden_cli::crypto::{CryptoKeys, KdfIterations, MasterKey};
-use vaultwarden_cli::models::{
-    Cipher, CipherData, CipherId, Collection, CollectionId, FieldData, FieldType, Folder, FolderId,
-    KdfType, LoginData, NestedCipherData, OrgId, Organization, Profile, SyncResponse,
-    TokenResponse, UriData, UriMatchType, UserId,
-};
 
 type Aes256CbcEnc = Encryptor<aes::Aes256>;
 
@@ -36,20 +23,28 @@ pub struct TestContext {
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 impl TestContext {
-    pub fn new() -> Self {
-        Self {
-            temp_dir: TempDir::new().expect("create temp dir"),
-        }
+    /// Create a temporary directory for an isolated test context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the temporary directory cannot be created.
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            temp_dir: TempDir::new().context("create temp dir")?,
+        })
     }
 
+    #[must_use]
     pub fn root(&self) -> &Path {
         self.temp_dir.path()
     }
 
+    #[must_use]
     pub fn home_dir(&self) -> PathBuf {
         self.root().join("home")
     }
 
+    #[must_use]
     pub fn config_root(&self) -> PathBuf {
         self.root().join("config-root")
     }
@@ -60,21 +55,27 @@ impl TestContext {
     /// `TestContext::binary`, which avoid process-global mutation. This helper
     /// remains only for tests that must exercise environment-based discovery;
     /// callers must hold `env_lock()` for the full mutation window.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the home or config directories cannot be created.
     #[allow(
         unsafe_code,
         reason = "test helper mutates process env under the caller-held env_lock"
     )]
-    pub fn set_process_env(&self) {
-        std::fs::create_dir_all(self.home_dir()).expect("create home dir");
-        std::fs::create_dir_all(self.config_root()).expect("create config root");
+    pub fn set_process_env(&self) -> Result<()> {
+        fs::create_dir_all(self.home_dir()).context("create home dir")?;
+        fs::create_dir_all(self.config_root()).context("create config root")?;
         // SAFETY: callers must hold `env_lock()` for the full mutation window,
         // so no concurrent thread mutates process environment variables.
         unsafe {
             std::env::set_var("HOME", self.home_dir());
             std::env::set_var("XDG_CONFIG_HOME", self.config_root());
         }
+        Ok(())
     }
 
+    #[must_use]
     pub fn config_dir(&self) -> PathBuf {
         #[cfg(target_os = "macos")]
         {
@@ -91,26 +92,40 @@ impl TestContext {
         }
     }
 
+    #[must_use]
     pub fn config_path(&self) -> PathBuf {
         Config::config_path_in(self.config_dir())
     }
 
+    #[must_use]
     pub fn keys_path(&self) -> PathBuf {
         Config::keys_path_in(self.config_dir())
     }
 
+    #[must_use]
     pub fn tokens_path(&self) -> PathBuf {
         Config::tokens_path_in(self.config_dir())
     }
 
+    #[must_use]
     pub fn scoped_config(&self, config: Config) -> Config {
         config.with_config_dir(self.config_dir())
     }
 
+    /// Load the configuration from this context's config directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the config file is missing, unreadable, or invalid.
     pub fn load_config(&self) -> Result<Config> {
         Config::load_from_dir(self.config_dir())
     }
 
+    /// Write a configuration file (and tokens file when present) for this context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directories or files cannot be written.
     pub fn write_config(&self, config: &Config) -> Result<()> {
         if let Some(parent) = self.config_path().parent() {
             fs::create_dir_all(parent)?;
@@ -136,11 +151,21 @@ impl TestContext {
 
     /// Create the config directory without writing any files.
     /// Useful when a test needs the directory to exist for a file-fallback path
-    /// to succeed, but does not want to write a config file itself.
-    pub fn create_config_dir(&self) {
-        fs::create_dir_all(self.config_dir()).expect("create config dir");
+    /// succeed, but does not want to write a config file itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the config directory cannot be created.
+    pub fn create_config_dir(&self) -> Result<()> {
+        fs::create_dir_all(self.config_dir()).context("create config dir")?;
+        Ok(())
     }
 
+    /// Write arbitrary raw content to the config file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directory or file cannot be written.
     pub fn write_raw_config(&self, content: &str) -> Result<()> {
         if let Some(parent) = self.config_path().parent() {
             fs::create_dir_all(parent)?;
@@ -149,6 +174,11 @@ impl TestContext {
         Ok(())
     }
 
+    /// Write arbitrary raw content to the keys file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the directory or file cannot be written.
     pub fn write_raw_keys(&self, content: &str) -> Result<()> {
         if let Some(parent) = self.keys_path().parent() {
             fs::create_dir_all(parent)?;
@@ -157,10 +187,20 @@ impl TestContext {
         Ok(())
     }
 
+    /// Write saved user keys to the legacy keys file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the keys file cannot be written.
     pub fn write_saved_user_keys(&self, keys: &CryptoKeys) -> Result<()> {
         self.write_saved_keys(keys, &[])
     }
 
+    /// Write saved user and organization keys to the legacy keys file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the keys file cannot be written.
     pub fn write_saved_keys(
         &self,
         user_keys: &CryptoKeys,
@@ -193,13 +233,19 @@ impl TestContext {
         ))
     }
 
+    /// Read and parse the config file as JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the config file cannot be read or parsed.
     pub fn read_config_json(&self) -> Result<serde_json::Value> {
         let content = fs::read_to_string(self.config_path())?;
         serde_json::from_str(&content).context("parse config json")
     }
 
+    #[must_use]
     pub fn binary(&self) -> Command {
-        let mut cmd = Command::cargo_bin("vaultwarden-cli").expect("binary exists");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vaultwarden-cli"));
         cmd.env("HOME", self.home_dir());
         cmd.env("XDG_CONFIG_HOME", self.config_root());
         cmd.env("VAULTWARDEN_ALLOW_PLAINTEXT_JSON", "true");
@@ -212,7 +258,7 @@ pub fn env_lock() -> MutexGuard<'static, ()> {
     ENV_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
-        .expect("env lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub struct ScopedEnvVar {
@@ -221,6 +267,7 @@ pub struct ScopedEnvVar {
 }
 
 impl ScopedEnvVar {
+    #[must_use]
     #[allow(
         unsafe_code,
         reason = "test helper mutates process env under the caller-held env_lock"
@@ -252,6 +299,7 @@ impl Drop for ScopedEnvVar {
     }
 }
 
+#[must_use]
 pub fn allow_insecure_key_file_fallback() -> ScopedEnvVar {
     ScopedEnvVar::set("VAULTWARDEN_ALLOW_INSECURE_KEY_FILE", "true")
 }
@@ -270,10 +318,15 @@ impl Drop for MockKeyring {
     }
 }
 
-pub fn mock_keyring() -> MockKeyring {
+/// Install a mock keyring store for the duration of the returned guard.
+///
+/// # Errors
+///
+/// Returns an error if the mock keyring store cannot be created.
+pub fn mock_keyring() -> Result<MockKeyring> {
     let previous = keyring_core::unset_default_store();
-    keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
-    MockKeyring { previous }
+    keyring_core::set_default_store(keyring_core::mock::Store::new()?);
+    Ok(MockKeyring { previous })
 }
 
 #[derive(Debug)]
@@ -302,12 +355,14 @@ impl CredentialStoreApi for UnavailableKeyringStore {
     }
 }
 
+#[must_use]
 pub fn unavailable_keyring() -> MockKeyring {
     let previous = keyring_core::unset_default_store();
     keyring_core::set_default_store(Arc::new(UnavailableKeyringStore));
     MockKeyring { previous }
 }
 
+#[must_use]
 pub const fn test_crypto_keys() -> CryptoKeys {
     CryptoKeys::from_key_bytes(
         [
@@ -321,26 +376,36 @@ pub const fn test_crypto_keys() -> CryptoKeys {
     )
 }
 
+/// Derive and encrypt the user key for tests.
+///
+/// # Errors
+///
+/// Returns an error if the iteration count is zero or key stretching fails.
 pub fn encrypted_user_key(
     password: &str,
     email: &str,
     iterations: u32,
     keys: &CryptoKeys,
-) -> String {
+) -> Result<String> {
     let master_key = MasterKey::derive(
         password,
         email,
-        KdfIterations::new(iterations).expect("non-zero iterations"),
+        KdfIterations::new(iterations).context("non-zero iterations")?,
     );
-    let stretched = master_key.stretch().expect("stretch master key");
+    let stretched = master_key.stretch().context("stretch master key")?;
 
     let mut symmetric_key = Vec::with_capacity(64);
     symmetric_key.extend_from_slice(keys.enc_key_bytes());
     symmetric_key.extend_from_slice(keys.mac_key_bytes());
 
-    encrypt_bytes_for_test(&symmetric_key, stretched.enc_key(), stretched.mac_key())
+    Ok(encrypt_bytes_for_test(
+        &symmetric_key,
+        stretched.enc_key(),
+        stretched.mac_key(),
+    ))
 }
 
+#[must_use]
 pub fn encrypt_string_for_test(plaintext: &str, keys: &CryptoKeys) -> String {
     encrypt_bytes_for_test(
         plaintext.as_bytes(),
@@ -349,150 +414,25 @@ pub fn encrypt_string_for_test(plaintext: &str, keys: &CryptoKeys) -> String {
     )
 }
 
-pub fn encrypt_bytes_for_test(plaintext: &[u8], enc_key: &[u8], mac_key: &[u8]) -> String {
-    let iv: Vec<u8> = (64u8..80).collect();
-    let mut buf = plaintext.to_vec();
-    let msg_len = buf.len();
-    buf.resize(msg_len + 16, 0);
+#[must_use]
+pub fn encrypt_bytes_for_test(plaintext: &[u8], enc_key: &[u8; 32], mac_key: &[u8; 32]) -> String {
+    let iv = [
+        64u8, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+    ];
+    let ciphertext =
+        Aes256CbcEnc::new(&(*enc_key).into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(plaintext);
 
-    let ciphertext = Aes256CbcEnc::new_from_slices(enc_key, &iv)
-        .expect("cipher init")
-        .encrypt_padded::<Pkcs7>(&mut buf, msg_len)
-        .expect("padding")
-        .to_vec();
-
-    let mut hmac = Hmac::<Sha256>::new_from_slice(mac_key).expect("hmac init");
+    let mut key_block = [0u8; 64];
+    key_block[..32].copy_from_slice(mac_key);
+    let mut hmac = Hmac::<Sha256>::new(&key_block.into());
     hmac.update(&iv);
     hmac.update(&ciphertext);
     let mac = hmac.finalize().into_bytes();
 
     format!(
         "2.{}|{}|{}",
-        BASE64.encode(&iv),
-        BASE64.encode(&ciphertext),
+        BASE64.encode(iv),
+        BASE64.encode(ciphertext),
         BASE64.encode(mac)
     )
-}
-
-pub fn token_response(access_token: &str) -> TokenResponse {
-    TokenResponse {
-        access_token: access_token.to_string(),
-        expires_in: 3600,
-        token_type: "Bearer".to_string(),
-        refresh_token: Some("refresh-token".to_string()),
-        scope: Some("api".to_string()),
-        key: Some("2.encrypted-key".to_string()),
-        private_key: Some("2.encrypted-private-key".to_string()),
-        kdf: Some(KdfType::Pbkdf2),
-        kdf_iterations: Some(600_000),
-    }
-}
-
-pub fn profile(email: &str) -> Profile {
-    Profile {
-        id: UserId::new("user-1".to_string()).unwrap(),
-        email: email.to_string(),
-        name: Some("Test User".to_string()),
-        key: None,
-        private_key: None,
-        organizations: Vec::new(),
-    }
-}
-
-pub fn organization(id: &str, name: &str, key: Option<&str>) -> Organization {
-    Organization {
-        id: OrgId::new(id.to_string()).unwrap(),
-        name: Some(name.to_string()),
-        key: key.map(str::to_string),
-    }
-}
-
-pub fn collection(id: &str, name: &str, organization_id: &str) -> Collection {
-    Collection {
-        id: CollectionId::new(id.to_string()).unwrap(),
-        name: name.to_string(),
-        organization_id: OrgId::new(organization_id.to_string()).unwrap(),
-    }
-}
-
-pub fn folder(id: &str, name: &str) -> Folder {
-    Folder {
-        id: FolderId::new(id.to_string()).unwrap(),
-        name: name.to_string(),
-    }
-}
-
-pub fn login_cipher(id: &str, name: &str, username: &str, password: &str, uri: &str) -> Cipher {
-    Cipher {
-        id: CipherId::new(id.to_string()).unwrap(),
-        organization_id: None,
-        deleted_date: None,
-        name: Some(name.to_string()),
-        notes: None,
-        folder_id: None,
-        collection_ids: Vec::new(),
-        fields: None,
-        data: None,
-        cipher_data: Some(CipherData::Login(LoginData {
-            username: Some(username.to_string()),
-            password: Some(password.to_string()),
-            totp: None,
-            uris: Some(vec![UriData {
-                uri: Some(uri.to_string()),
-                r#match: Some(UriMatchType::Domain),
-            }]),
-        })),
-    }
-}
-
-pub fn nested_login_cipher(
-    id: &str,
-    name: &str,
-    username: &str,
-    password: &str,
-    uri: &str,
-) -> Cipher {
-    Cipher {
-        id: CipherId::new(id.to_string()).unwrap(),
-        organization_id: None,
-        deleted_date: None,
-        name: None,
-        notes: None,
-        folder_id: None,
-        collection_ids: Vec::new(),
-        fields: None,
-        data: Some(NestedCipherData {
-            name: Some(name.to_string()),
-            notes: None,
-            username: Some(username.to_string()),
-            password: Some(password.to_string()),
-            totp: None,
-            uri: Some(uri.to_string()),
-            uris: None,
-            fields: None,
-        }),
-        cipher_data: Some(CipherData::Login(LoginData {
-            username: None,
-            password: None,
-            totp: None,
-            uris: None,
-        })),
-    }
-}
-
-pub fn field(name: &str, value: &str, field_type: FieldType) -> FieldData {
-    FieldData {
-        name: Some(name.to_string()),
-        value: Some(value.to_string()),
-        r#type: field_type,
-    }
-}
-
-pub fn sync_response(email: &str, ciphers: Vec<Cipher>) -> SyncResponse {
-    SyncResponse {
-        ciphers,
-        folders: Vec::new(),
-        collections: Vec::new(),
-        profile: profile(email),
-    }
 }

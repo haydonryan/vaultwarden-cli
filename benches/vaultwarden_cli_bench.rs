@@ -1,11 +1,3 @@
-#![allow(
-    dead_code,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "benchmark fixtures use unwrap/expect/panic for setup"
-)]
-
 use argy::FromArgs;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use serde_json::json;
@@ -21,20 +13,20 @@ const WORKLOADS: [(&str, usize); 3] = [("small", 16), ("medium", 256), ("large",
 
 #[derive(FromArgs)]
 /// vaultwarden-cli
-struct Cli {
+pub struct Cli {
     /// allow insecure HTTP connections
     #[argy(switch, global)]
-    allow_insecure_http: bool,
+    pub allow_insecure_http: bool,
     /// allow plaintext JSON output
     #[argy(switch, global)]
-    allow_plaintext_json: bool,
+    pub allow_plaintext_json: bool,
     #[argy(subcommand)]
-    command: Commands,
+    pub command: Commands,
 }
 
 #[derive(FromArgs)]
 #[argy(subcommand)]
-enum Commands {
+pub enum Commands {
     List(ListCommand),
     Get(GetCommand),
     Run(RunCommand),
@@ -45,72 +37,72 @@ enum Commands {
 #[derive(FromArgs)]
 #[argy(subcommand, name = "list")]
 /// list items
-struct ListCommand {
+pub struct ListCommand {
     /// filter by type
     #[argy(option, short = 't')]
-    r#type: Option<String>,
+    pub r#type: Option<String>,
     /// output JSON
     #[argy(switch)]
-    json: bool,
+    pub json: bool,
     /// search term
     #[argy(option, short = 's')]
-    search: Option<String>,
+    pub search: Option<String>,
     /// organization
     #[argy(option)]
-    org: Option<String>,
+    pub org: Option<String>,
     /// collection
     #[argy(option, short = 'c')]
-    collection: Option<String>,
+    pub collection: Option<String>,
 }
 
 #[derive(FromArgs)]
 #[argy(subcommand, name = "get")]
 /// get an item
-struct GetCommand {
+pub struct GetCommand {
     /// item id or name
     #[argy(positional)]
-    item: String,
+    pub item: String,
     /// output format
     #[argy(option, short = 'f')]
-    format: Option<String>,
+    pub format: Option<String>,
     /// output password only
     #[argy(switch, short = 'p')]
-    password: bool,
+    pub password: bool,
     /// output username only
     #[argy(switch, short = 'u')]
-    username: bool,
+    pub username: bool,
 }
 
 #[derive(FromArgs)]
 #[argy(subcommand, name = "run")]
 /// run a command with secrets
-struct RunCommand {
+pub struct RunCommand {
     /// item name(s)
     #[argy(option, short = 'n')]
-    name: Vec<String>,
+    pub name: Vec<String>,
     /// organization
     #[argy(option)]
-    org: Option<String>,
+    pub org: Option<String>,
     /// collection
     #[argy(option, short = 'c')]
-    collection: Option<String>,
+    pub collection: Option<String>,
     /// command to run
     #[argy(positional, last)]
-    command: Vec<String>,
+    pub command: Vec<String>,
 }
 
 #[derive(FromArgs)]
 #[argy(subcommand, name = "status")]
 /// show status
-struct StatusCommand {}
+pub struct StatusCommand {}
 
 #[derive(FromArgs)]
 #[argy(subcommand, name = "unlock")]
 /// unlock the vault
-struct UnlockCommand {
+pub struct UnlockCommand {
     /// master password
     #[argy(option, short = 'p')]
-    password: Option<String>,
+    pub password: Option<String>,
 }
 
 fn command_args() -> Vec<Vec<&'static str>> {

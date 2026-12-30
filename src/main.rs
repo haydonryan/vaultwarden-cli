@@ -318,12 +318,8 @@ fn split_run_trailing(item: &[String], run_args: &[&str]) -> (Vec<String>, Vec<S
     (item, command)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "CLI dispatch and raw-argument rewriting form one cohesive entry point"
-)]
-async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome> {
-    // Propagate global security flags to library code
+fn command_options_for_cli(cli: &Cli) -> commands::CommandOptions {
+    // Propagate global security flags to library code.
     let mac_policy = if cli.allow_insecure_mac {
         InsecureMacPolicy::Allow
     } else {
@@ -341,7 +337,189 @@ async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome
     } else {
         PlaintextJsonPolicy::Deny
     };
-    let opts = commands::CommandOptions::for_cli(http_policy, json_policy);
+    commands::CommandOptions::for_cli(http_policy, json_policy)
+}
+
+async fn dispatch_list(
+    command: ListCommand,
+    opts: &commands::CommandOptions,
+) -> Result<commands::CommandOutcome> {
+    let ListCommand {
+        object,
+        r#type,
+        search,
+        org,
+        collection,
+        json,
+    } = command;
+    if object.is_some() {
+        commands::list_items(r#type, search, org, collection, opts).await
+    } else {
+        let output_mode = if json {
+            commands::ListOutputMode::Json
+        } else {
+            commands::ListOutputMode::Plain
+        };
+        commands::list(r#type, search, org, collection, output_mode, opts).await
+    }
+    .map(|()| commands::CommandOutcome::Success)
+}
+
+async fn dispatch_get(
+    command: GetCommand,
+    opts: &commands::CommandOptions,
+) -> Result<commands::CommandOutcome> {
+    let GetCommand {
+        item,
+        query,
+        format,
+        username,
+        password,
+        org,
+        collection,
+    } = command;
+    if let Some(query) = query {
+        if !item.eq_ignore_ascii_case("totp") {
+            anyhow::bail!(
+                "Unknown two-position get form '{item} <query>'; supported form: get totp <id-or-search>"
+            );
+        }
+        if username
+            || password
+            || format != OutputFormat::Json
+            || org.is_some()
+            || collection.is_some()
+        {
+            anyhow::bail!("get totp does not support legacy get output or scope options");
+        }
+        commands::get_totp(&query, opts).await
+    } else {
+        let format_override = if username {
+            Some(FormatOverride::Username)
+        } else if password {
+            Some(FormatOverride::Password)
+        } else {
+            None
+        };
+        commands::get(
+            &item,
+            effective_format(format, format_override),
+            org,
+            collection,
+            opts,
+        )
+        .await
+    }
+    .map(|()| commands::CommandOutcome::Success)
+}
+
+async fn dispatch_get_uri(
+    command: GetUriCommand,
+    opts: &commands::CommandOptions,
+) -> Result<commands::CommandOutcome> {
+    let GetUriCommand {
+        uri,
+        format,
+        username,
+        password,
+        org,
+        collection,
+    } = command;
+    let format_override = if username {
+        Some(FormatOverride::Username)
+    } else if password {
+        Some(FormatOverride::Password)
+    } else {
+        None
+    };
+    commands::get_by_uri(
+        &uri,
+        effective_format(format, format_override),
+        org,
+        collection,
+        opts,
+    )
+    .await
+    .map(|()| commands::CommandOutcome::Success)
+}
+
+async fn dispatch_run(
+    command: RunCommand,
+    raw_args: &[&str],
+    opts: &commands::CommandOptions,
+) -> Result<commands::CommandOutcome> {
+    let RunCommand {
+        name,
+        item,
+        org,
+        folder,
+        collection,
+        info,
+    } = command;
+    let run_args = subcommand_args(raw_args, "run");
+    let (item, command) = split_run_trailing(&item, &run_args);
+    let requested_items =
+        if name.is_empty() && org.is_none() && folder.is_none() && collection.is_none() {
+            item
+        } else {
+            name
+        };
+    commands::run_with_secrets(commands::RunOptions {
+        requested_items: &requested_items,
+        search_by_uri: false,
+        org_filter: org.as_deref(),
+        folder_filter: folder.as_deref(),
+        collection_filter: collection.as_deref(),
+        info_only: info,
+        command: &command,
+        opts,
+    })
+    .await
+}
+
+async fn dispatch_run_uri(
+    command: RunUriCommand,
+    opts: &commands::CommandOptions,
+) -> Result<commands::CommandOutcome> {
+    let RunUriCommand { uri, info, command } = command;
+    commands::run_with_secrets(commands::RunOptions {
+        requested_items: &[uri],
+        search_by_uri: true,
+        org_filter: None,
+        folder_filter: None,
+        collection_filter: None,
+        info_only: info,
+        command: &command,
+        opts,
+    })
+    .await
+}
+
+async fn dispatch_interpolate(
+    command: InterpolateCommand,
+    opts: &commands::CommandOptions,
+) -> Result<commands::CommandOutcome> {
+    let InterpolateCommand {
+        file,
+        output,
+        skip_missing,
+    } = command;
+    commands::interpolate(
+        &file,
+        output.as_deref(),
+        if skip_missing {
+            commands::MissingPlaceholderPolicy::Skip
+        } else {
+            commands::MissingPlaceholderPolicy::Fail
+        },
+        opts,
+    )
+    .await
+    .map(|()| commands::CommandOutcome::Success)
+}
+
+async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome> {
+    let opts = command_options_for_cli(&cli);
 
     match cli.command {
         Commands::Login(LoginCommand {
@@ -354,165 +532,25 @@ async fn run_cli(cli: Cli, raw_args: &[&str]) -> Result<commands::CommandOutcome
         Commands::Unlock(UnlockCommand { password }) => commands::unlock(password, &opts)
             .await
             .map(|_| commands::CommandOutcome::Success),
-        Commands::Lock(LockCommand {}) => commands::lock()
-            .map(|_| commands::CommandOutcome::Success),
-        Commands::Logout(LogoutCommand {}) => commands::logout()
-            .map(|_| commands::CommandOutcome::Success),
-        Commands::List(ListCommand {
-            object,
-            r#type,
-            search,
-            org,
-            collection,
-            json,
-        }) => {
-            if object.is_some() {
-                commands::list_items(r#type, search, org, collection, &opts).await
-            } else {
-                let output_mode = if json {
-                    commands::ListOutputMode::Json
-                } else {
-                    commands::ListOutputMode::Plain
-                };
-                commands::list(r#type, search, org, collection, output_mode, &opts).await
-            }
-            .map(|()| commands::CommandOutcome::Success)
+        Commands::Lock(LockCommand {}) => {
+            commands::lock().map(|_| commands::CommandOutcome::Success)
         }
-        Commands::Get(GetCommand {
-            item,
-            query,
-            format,
-            username,
-            password,
-            org,
-            collection,
-        }) => {
-            if let Some(query) = query {
-                if !item.eq_ignore_ascii_case("totp") {
-                    anyhow::bail!(
-                        "Unknown two-position get form '{item} <query>'; supported form: get totp <id-or-search>"
-                    );
-                }
-                if username
-                    || password
-                    || format != OutputFormat::Json
-                    || org.is_some()
-                    || collection.is_some()
-                {
-                    anyhow::bail!("get totp does not support legacy get output or scope options");
-                }
-                commands::get_totp(&query, &opts).await
-            } else {
-                let format_override = if username {
-                    Some(FormatOverride::Username)
-                } else if password {
-                    Some(FormatOverride::Password)
-                } else {
-                    None
-                };
-                commands::get(
-                    &item,
-                    effective_format(format, format_override),
-                    org,
-                    collection,
-                    &opts,
-                )
-                .await
-            }
-            .map(|()| commands::CommandOutcome::Success)
+        Commands::Logout(LogoutCommand {}) => {
+            commands::logout().map(|_| commands::CommandOutcome::Success)
         }
-        Commands::GetUri(GetUriCommand {
-            uri,
-            format,
-            username,
-            password,
-            org,
-            collection,
-        }) => {
-            let format_override = if username {
-                Some(FormatOverride::Username)
-            } else if password {
-                Some(FormatOverride::Password)
-            } else {
-                None
-            };
-            commands::get_by_uri(
-                &uri,
-                effective_format(format, format_override),
-                org,
-                collection,
-                &opts,
-            )
-            .await
+        Commands::List(command) => dispatch_list(command, &opts).await,
+        Commands::Get(command) => dispatch_get(command, &opts).await,
+        Commands::GetUri(command) => dispatch_get_uri(command, &opts).await,
+        Commands::Run(command) => dispatch_run(command, raw_args, &opts).await,
+        Commands::RunUri(command) => dispatch_run_uri(command, &opts).await,
+        Commands::Status(StatusCommand {}) => {
+            commands::status().map(|()| commands::CommandOutcome::Success)
         }
-        .map(|()| commands::CommandOutcome::Success),
-        Commands::Run(RunCommand {
-            name,
-            item,
-            org,
-            folder,
-            collection,
-            info,
-        }) => {
-            let run_args = subcommand_args(raw_args, "run");
-            let (item, command) = split_run_trailing(&item, &run_args);
-            let requested_items =
-                if name.is_empty() && org.is_none() && folder.is_none() && collection.is_none() {
-                    item
-                } else {
-                    name
-                };
-            commands::run_with_secrets(commands::RunOptions {
-                requested_items: &requested_items,
-                search_by_uri: false,
-                org_filter: org.as_deref(),
-                folder_filter: folder.as_deref(),
-                collection_filter: collection.as_deref(),
-                info_only: info,
-                command: &command,
-                opts: &opts,
-            })
-            .await
-        }
-        Commands::RunUri(RunUriCommand { uri, info, command }) => {
-            commands::run_with_secrets(commands::RunOptions {
-                requested_items: &[uri],
-                search_by_uri: true,
-                org_filter: None,
-                folder_filter: None,
-                collection_filter: None,
-                info_only: info,
-                command: &command,
-                opts: &opts,
-            })
-            .await
-        }
-        Commands::Status(StatusCommand {}) => commands::status()
-            .map(|()| commands::CommandOutcome::Success),
-        Commands::Interpolate(InterpolateCommand {
-            file,
-            output,
-            skip_missing,
-        }) => commands::interpolate(
-            &file,
-            output.as_deref(),
-            if skip_missing {
-                commands::MissingPlaceholderPolicy::Skip
-            } else {
-                commands::MissingPlaceholderPolicy::Fail
-            },
-            &opts,
-        )
-            .await
-            .map(|()| commands::CommandOutcome::Success),
+        Commands::Interpolate(command) => dispatch_interpolate(command, &opts).await,
     }
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::significant_drop_tightening,
-    reason = "test module guard intentionally spans assertions"
-)]
 mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
@@ -536,13 +574,13 @@ mod tests {
             unsafe_code,
             reason = "test-only env mutation is serialised by the ENV_LOCK guard"
         )]
-        fn new() -> Self {
+        fn new() -> anyhow::Result<Self> {
             let guard = ENV_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let temp_dir = TempDir::new().expect("create temp dir");
+            let temp_dir = anyhow::Context::context(TempDir::new(), "create temp dir")?;
             let config_root = temp_dir.path().join("config-root");
-            std::fs::create_dir_all(&config_root).expect("create config root");
+            anyhow::Context::context(std::fs::create_dir_all(&config_root), "create config root")?;
             let config_dir = config_root.join("vaultwarden-cli");
 
             let config_dir_override = Config::scoped_config_dir_override_for_thread(&config_dir);
@@ -553,30 +591,34 @@ mod tests {
                 std::env::set_var("VAULTWARDEN_ALLOW_INSECURE_KEY_FILE", "true");
             }
 
-            Self {
+            Ok(Self {
                 _guard: guard,
                 temp_dir,
                 _config_dir_override: config_dir_override,
                 config_dir,
-            }
+            })
         }
 
         fn config_dir(&self) -> std::path::PathBuf {
             self.config_dir.clone()
         }
 
-        fn write_config(&self, config: &Config) {
-            std::fs::create_dir_all(&self.config_dir).expect("create config dir");
-            config.save().expect("save config");
+        fn write_config(&self, config: &Config) -> anyhow::Result<()> {
+            anyhow::Context::context(
+                std::fs::create_dir_all(&self.config_dir),
+                "create config dir",
+            )?;
+            anyhow::Context::context(config.save(), "save config")?;
             if config.crypto_keys.is_some() || !config.org_crypto_keys.is_empty() {
-                config.save_keys().expect("save keys");
+                anyhow::Context::context(config.save_keys(), "save keys")?;
             }
+            Ok(())
         }
 
-        fn fixture_file(&self, name: &str, contents: &str) -> String {
+        fn fixture_file(&self, name: &str, contents: &str) -> anyhow::Result<String> {
             let path = self.temp_dir.path().join(name);
-            std::fs::write(&path, contents).expect("write fixture");
-            path.to_string_lossy().into_owned()
+            anyhow::Context::context(std::fs::write(&path, contents), "write fixture")?;
+            Ok(path.to_string_lossy().into_owned())
         }
     }
 
@@ -655,19 +697,21 @@ mod tests {
 
     /// parse `args` (without a program name) and return the parsed `Cli` plus
     /// the full argv (program name included) needed by `run_cli`.
-    fn parse_cli<'a>(args: &'a [&'a str]) -> (Cli, Vec<&'a str>) {
+    fn parse_cli<'a>(args: &'a [&'a str]) -> anyhow::Result<(Cli, Vec<&'a str>)> {
         let mut full = vec!["vaultwarden-cli"];
         full.extend_from_slice(args);
-        let cli = Cli::from_args(&["vaultwarden-cli"], args).expect("parse cli");
-        (cli, full)
+        let cli = Cli::from_args(&["vaultwarden-cli"], args)
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
+        Ok((cli, full))
     }
 
     #[test]
-    fn test_cli_global_allow_plaintext_json_parsing() {
+    fn test_cli_global_allow_plaintext_json_parsing() -> anyhow::Result<()> {
         let cli = Cli::from_args(&["vaultwarden-cli"], &["--allow-plaintext-json", "status"])
-            .expect("parse cli");
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
 
         assert!(cli.allow_plaintext_json);
+        Ok(())
     }
 
     #[test]
@@ -681,13 +725,15 @@ mod tests {
     }
 
     #[test]
-    fn test_result_exit_code_child_status() {
-        let status = std::process::Command::new("false").status().unwrap();
+    fn test_result_exit_code_child_status() -> anyhow::Result<()> {
+        let status =
+            anyhow::Context::context(std::process::Command::new("false").status(), "unwrap")?;
 
         assert_eq!(
             result_exit_code(&Ok(commands::CommandOutcome::ChildExit(status))),
             1
         );
+        Ok(())
     }
 
     #[test]
@@ -748,65 +794,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_run_cli_dispatches_status_success() {
-        let _env = TestEnv::new();
-        let (cli, raw) = parse_cli(&["status"]);
+    async fn test_run_cli_dispatches_status_success() -> anyhow::Result<()> {
+        let _env = TestEnv::new()?;
+        let (cli, raw) = parse_cli(&["status"])?;
 
-        run_cli(cli, &raw).await.unwrap();
+        anyhow::Context::context(run_cli(cli, &raw).await, "unwrap")?;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_propagates_command_errors() {
-        let _env = TestEnv::new();
-        let (cli, raw) = parse_cli(&["run"]);
+    async fn test_run_cli_propagates_command_errors() -> anyhow::Result<()> {
+        let _env = TestEnv::new()?;
+        let (cli, raw) = parse_cli(&["run"])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(
             err.to_string()
                 .contains("At least one of --name, --org, --folder, or --collection")
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_reports_config_load_errors() {
-        let env = TestEnv::new();
-        std::fs::create_dir_all(env.config_dir()).unwrap();
-        std::fs::write(env.config_dir().join("config.json"), "{not-json").unwrap();
-        let (cli, raw) = parse_cli(&["status"]);
+    async fn test_run_cli_reports_config_load_errors() -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
+        anyhow::Context::context(std::fs::create_dir_all(env.config_dir()), "unwrap")?;
+        anyhow::Context::context(
+            std::fs::write(env.config_dir().join("config.json"), "{not-json"),
+            "unwrap",
+        )?;
+        let (cli, raw) = parse_cli(&["status"])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(err.to_string().contains("Failed to parse config"));
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_dispatches_list_with_insecure_http_flag() {
-        let env = TestEnv::new();
+    async fn test_run_cli_dispatches_list_with_insecure_http_flag() -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
         let mock_server = mock_empty_sync().await;
-        env.write_config(&logged_in_config(mock_server.uri()));
-        let (cli, raw) = parse_cli(&["--allow-insecure-http", "list"]);
+        env.write_config(&logged_in_config(mock_server.uri()))?;
+        let (cli, raw) = parse_cli(&["--allow-insecure-http", "list"])?;
 
-        run_cli(cli, &raw).await.unwrap();
+        anyhow::Context::context(run_cli(cli, &raw).await, "unwrap")?;
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_rejects_list_without_insecure_http_flag() {
-        let env = TestEnv::new();
+    async fn test_run_cli_rejects_list_without_insecure_http_flag() -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
         let mock_server = mock_empty_sync().await;
-        env.write_config(&logged_in_config(mock_server.uri()));
-        let (cli, raw) = parse_cli(&["list"]);
+        env.write_config(&logged_in_config(mock_server.uri()))?;
+        let (cli, raw) = parse_cli(&["list"])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(err.to_string().contains("Insecure server URL rejected"));
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_dispatches_get_through_sync_lookup() {
-        let env = TestEnv::new();
+    async fn test_run_cli_dispatches_get_through_sync_lookup() -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
         let mock_server = mock_empty_sync().await;
-        env.write_config(&logged_in_config(mock_server.uri()));
+        env.write_config(&logged_in_config(mock_server.uri()))?;
         let (cli, raw) = parse_cli(&[
             "--allow-insecure-http",
             "get",
@@ -815,111 +872,122 @@ mod tests {
             "env",
             "--collection",
             "missing-collection",
-        ]);
+        ])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(
             err.to_string()
                 .contains("Collection 'missing-collection' not found")
         );
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_dispatches_get_uri_through_sync_lookup() {
-        let env = TestEnv::new();
+    async fn test_run_cli_dispatches_get_uri_through_sync_lookup() -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
         let mock_server = mock_empty_sync().await;
-        env.write_config(&logged_in_config(mock_server.uri()));
+        env.write_config(&logged_in_config(mock_server.uri()))?;
         let (cli, raw) = parse_cli(&[
             "--allow-insecure-http",
             "get-uri",
             "https://example.com",
             "--format",
             "env",
-        ]);
+        ])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         let err = err.to_string();
         assert_ne!(err, "");
         assert!(err.to_lowercase().contains("uri"));
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_get_totp_rejects_password_flag() {
-        let _env = TestEnv::new();
-        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--password"]);
+    async fn test_run_cli_get_totp_rejects_password_flag() -> anyhow::Result<()> {
+        let _env = TestEnv::new()?;
+        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--password"])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(
             err.to_string()
                 .contains("get totp does not support legacy get output or scope options")
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_get_totp_rejects_non_json_format() {
-        let _env = TestEnv::new();
-        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--format", "env"]);
+    async fn test_run_cli_get_totp_rejects_non_json_format() -> anyhow::Result<()> {
+        let _env = TestEnv::new()?;
+        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--format", "env"])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(
             err.to_string()
                 .contains("get totp does not support legacy get output or scope options")
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_get_totp_rejects_org_scope() {
-        let _env = TestEnv::new();
-        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--org", "team"]);
+    async fn test_run_cli_get_totp_rejects_org_scope() -> anyhow::Result<()> {
+        let _env = TestEnv::new()?;
+        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--org", "team"])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(
             err.to_string()
                 .contains("get totp does not support legacy get output or scope options")
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_get_totp_rejects_collection_scope() {
-        let _env = TestEnv::new();
-        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--collection", "vault"]);
+    async fn test_run_cli_get_totp_rejects_collection_scope() -> anyhow::Result<()> {
+        let _env = TestEnv::new()?;
+        let (cli, raw) = parse_cli(&["get", "totp", "item-search", "--collection", "vault"])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(
             err.to_string()
                 .contains("get totp does not support legacy get output or scope options")
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_dispatches_run_with_explicit_name() {
-        let env = TestEnv::new();
+    async fn test_run_cli_dispatches_run_with_explicit_name() -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
         let mock_server = mock_empty_sync().await;
-        env.write_config(&logged_in_config(mock_server.uri()));
+        env.write_config(&logged_in_config(mock_server.uri()))?;
         let (cli, raw) = parse_cli(&[
             "--allow-insecure-http",
             "run",
             "--name",
             "missing-item",
             "--info",
-        ]);
+        ])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(err.to_string().contains("Item 'missing-item' not found"));
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_uses_positional_run_items_only_without_explicit_selector() {
-        let env = TestEnv::new();
+    async fn test_run_cli_uses_positional_run_items_only_without_explicit_selector()
+    -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
         let mock_server = mock_empty_sync().await;
-        env.write_config(&logged_in_config(mock_server.uri()));
+        env.write_config(&logged_in_config(mock_server.uri()))?;
         let (cli, raw) = parse_cli(&[
             "--allow-insecure-http",
             "run",
@@ -927,64 +995,71 @@ mod tests {
             "--name",
             "explicit-item",
             "--info",
-        ]);
+        ])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         assert!(err.to_string().contains("Item 'explicit-item' not found"));
         assert!(!err.to_string().contains("implicit-item"));
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_dispatches_run_uri() {
-        let env = TestEnv::new();
+    async fn test_run_cli_dispatches_run_uri() -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
         let mock_server = mock_empty_sync().await;
-        env.write_config(&logged_in_config(mock_server.uri()));
+        env.write_config(&logged_in_config(mock_server.uri()))?;
         let (cli, raw) = parse_cli(&[
             "--allow-insecure-http",
             "run-uri",
             "https://example.com",
             "--info",
-        ]);
+        ])?;
 
-        let err = run_cli(cli, &raw).await.unwrap_err();
+        let err = anyhow::Context::context(run_cli(cli, &raw).await.err(), "expected error")?;
 
         let err = err.to_string();
         assert_ne!(err, "");
         assert!(err.to_lowercase().contains("uri"));
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_dispatches_interpolate() {
-        let env = TestEnv::new();
+    async fn test_run_cli_dispatches_interpolate() -> anyhow::Result<()> {
+        let env = TestEnv::new()?;
         let mock_server = mock_empty_sync().await;
-        env.write_config(&logged_in_config(mock_server.uri()));
-        let file = env.fixture_file("input.yml", "plain: value\n");
+        env.write_config(&logged_in_config(mock_server.uri()))?;
+        let file = env.fixture_file("input.yml", "plain: value\n")?;
         let args = ["--allow-insecure-http", "interpolate", "--file", &file];
-        let (cli, raw) = parse_cli(&args);
+        let (cli, raw) = parse_cli(&args)?;
 
-        run_cli(cli, &raw).await.unwrap();
+        anyhow::Context::context(run_cli(cli, &raw).await, "unwrap")?;
+        drop(env);
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_run_cli_sets_insecure_mac_library_state() {
-        let _env = TestEnv::new();
+    async fn test_run_cli_sets_insecure_mac_library_state() -> anyhow::Result<()> {
+        let _env = TestEnv::new()?;
         vaultwarden_cli::crypto::set_allow_insecure_mac(InsecureMacPolicy::Deny);
-        let (cli, raw) = parse_cli(&["--allow-insecure-mac", "status"]);
+        let (cli, raw) = parse_cli(&["--allow-insecure-mac", "status"])?;
 
-        run_cli(cli, &raw).await.unwrap();
+        anyhow::Context::context(run_cli(cli, &raw).await, "unwrap")?;
 
         assert!(vaultwarden_cli::crypto::allow_insecure_mac());
         vaultwarden_cli::crypto::set_allow_insecure_mac(InsecureMacPolicy::Deny);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_plaintext_json_flag_reaches_command_options() {
+    fn test_cli_plaintext_json_flag_reaches_command_options() -> anyhow::Result<()> {
         let cli = Cli::from_args(
             &["vaultwarden-cli"],
             &["--allow-plaintext-json", "list", "--json"],
         )
-        .expect("parse cli");
+        .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let http_policy = if cli.allow_insecure_http {
             HttpPolicy::AllowInsecure
         } else {
@@ -998,45 +1073,48 @@ mod tests {
         let opts = commands::CommandOptions::for_cli(http_policy, json_policy);
 
         assert!(opts.allow_plaintext_json.is_allowed());
+        Ok(())
     }
 
     #[test]
-    fn test_cli_login_parsing() {
+    fn test_cli_login_parsing() -> anyhow::Result<()> {
         let cli = Cli::from_args(
             &["vaultwarden-cli"],
             &["login", "--server", "https://example.com"],
         )
-        .expect("parse cli");
+        .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Login(LoginCommand {
             server,
             client_id,
             client_secret,
         }) = cli.command
         else {
-            panic!("expected Login command");
+            return Err(anyhow::anyhow!("expected Login command"));
         };
         assert_eq!(server, Some("https://example.com".to_string()));
         assert_eq!(client_id, None);
         assert_eq!(client_secret, None);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_unlock_parsing() {
+    fn test_cli_unlock_parsing() -> anyhow::Result<()> {
         let cli = Cli::from_args(&["vaultwarden-cli"], &["unlock", "--password", "secret"])
-            .expect("parse cli");
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Unlock(UnlockCommand { password }) = cli.command else {
-            panic!("expected Unlock command");
+            return Err(anyhow::anyhow!("expected Unlock command"));
         };
         assert_eq!(password, Some("secret".to_string()));
+        Ok(())
     }
 
     #[test]
-    fn test_cli_get_username_flag_overrides_format() {
+    fn test_cli_get_username_flag_overrides_format() -> anyhow::Result<()> {
         let cli = Cli::from_args(
             &["vaultwarden-cli"],
             &["get", "item-name", "--format", "json", "--username"],
         )
-        .expect("parse cli");
+        .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Get(GetCommand {
             item,
             query,
@@ -1047,7 +1125,7 @@ mod tests {
             collection,
         }) = cli.command
         else {
-            panic!("expected Get command");
+            return Err(anyhow::anyhow!("expected Get command"));
         };
         assert_eq!(item, "item-name");
         assert_eq!(query, None);
@@ -1056,12 +1134,13 @@ mod tests {
         assert_eq!(format, OutputFormat::Json);
         assert_eq!(org, None);
         assert_eq!(collection, None);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_get_password_flag_overrides_format() {
+    fn test_cli_get_password_flag_overrides_format() -> anyhow::Result<()> {
         let cli = Cli::from_args(&["vaultwarden-cli"], &["get", "item-name", "--password"])
-            .expect("parse cli");
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Get(GetCommand {
             item,
             query,
@@ -1072,7 +1151,7 @@ mod tests {
             collection,
         }) = cli.command
         else {
-            panic!("expected Get command");
+            return Err(anyhow::anyhow!("expected Get command"));
         };
         assert_eq!(item, "item-name");
         assert_eq!(query, None);
@@ -1081,11 +1160,13 @@ mod tests {
         assert_eq!(format, OutputFormat::Json); // default
         assert_eq!(org, None);
         assert_eq!(collection, None);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_list_parsing_with_json() {
-        let cli = Cli::from_args(&["vaultwarden-cli"], &["list", "--json"]).expect("parse cli");
+    fn test_cli_list_parsing_with_json() -> anyhow::Result<()> {
+        let cli = Cli::from_args(&["vaultwarden-cli"], &["list", "--json"])
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::List(ListCommand {
             object,
             r#type,
@@ -1095,7 +1176,7 @@ mod tests {
             collection,
         }) = cli.command
         else {
-            panic!("expected List command");
+            return Err(anyhow::anyhow!("expected List command"));
         };
         assert_eq!(object, None);
         assert_eq!(r#type, None);
@@ -1103,47 +1184,54 @@ mod tests {
         assert_eq!(search, None);
         assert_eq!(org, None);
         assert_eq!(collection, None);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_get_totp_two_position_parsing() {
+    fn test_cli_get_totp_two_position_parsing() -> anyhow::Result<()> {
         let cli = Cli::from_args(&["vaultwarden-cli"], &["get", "totp", "item-search"])
-            .expect("parse cli");
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Get(GetCommand { item, query, .. }) = cli.command else {
-            panic!("expected Get command");
+            return Err(anyhow::anyhow!("expected Get command"));
         };
 
         assert_eq!(item, "totp");
         assert_eq!(query.as_deref(), Some("item-search"));
+        Ok(())
     }
 
     #[test]
-    fn test_cli_list_items_parsing() {
-        let cli = Cli::from_args(&["vaultwarden-cli"], &["list", "items"]).expect("parse cli");
+    fn test_cli_list_items_parsing() -> anyhow::Result<()> {
+        let cli = Cli::from_args(&["vaultwarden-cli"], &["list", "items"])
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::List(ListCommand { object, json, .. }) = cli.command else {
-            panic!("expected List command");
+            return Err(anyhow::anyhow!("expected List command"));
         };
 
         assert_eq!(object, Some(ListObject::Items));
         assert!(!json);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_list_rejects_unsupported_object() {
+    fn test_cli_list_rejects_unsupported_object() -> anyhow::Result<()> {
         let Err(err) = Cli::from_args(&["vaultwarden-cli"], &["list", "folders"]) else {
-            panic!("unsupported list object should be rejected");
+            return Err(anyhow::anyhow!(
+                "unsupported list object should be rejected"
+            ));
         };
 
         assert!(err.output.contains("expected \"items\""));
+        Ok(())
     }
 
     #[test]
-    fn test_cli_get_uri_parsing() {
+    fn test_cli_get_uri_parsing() -> anyhow::Result<()> {
         let cli = Cli::from_args(
             &["vaultwarden-cli"],
             &["get-uri", "example.com", "--format", "env"],
         )
-        .expect("parse cli");
+        .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::GetUri(GetUriCommand {
             uri,
             format,
@@ -1153,7 +1241,7 @@ mod tests {
             collection,
         }) = cli.command
         else {
-            panic!("expected GetUri command");
+            return Err(anyhow::anyhow!("expected GetUri command"));
         };
         assert_eq!(uri, "example.com");
         assert_eq!(format, OutputFormat::Env);
@@ -1161,12 +1249,14 @@ mod tests {
         assert!(!password);
         assert_eq!(org, None);
         assert_eq!(collection, None);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_run_parsing() {
+    fn test_cli_run_parsing() -> anyhow::Result<()> {
         let args = ["run", "--name", "My App", "--", "echo", "hello"];
-        let cli = Cli::from_args(&["vaultwarden-cli"], &args).expect("parse cli");
+        let cli = Cli::from_args(&["vaultwarden-cli"], &args)
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Run(RunCommand {
             name,
             item,
@@ -1176,7 +1266,7 @@ mod tests {
             info,
         }) = cli.command
         else {
-            panic!("expected Run command");
+            return Err(anyhow::anyhow!("expected Run command"));
         };
         let mut full = vec!["vaultwarden-cli"];
         full.extend_from_slice(&args);
@@ -1190,12 +1280,14 @@ mod tests {
         assert_eq!(collection, None);
         assert!(!info);
         assert_eq!(command, vec!["echo", "hello"]);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_run_parsing_with_implicit_name() {
+    fn test_cli_run_parsing_with_implicit_name() -> anyhow::Result<()> {
         let args = ["run", "My App", "--", "echo", "hello"];
-        let cli = Cli::from_args(&["vaultwarden-cli"], &args).expect("parse cli");
+        let cli = Cli::from_args(&["vaultwarden-cli"], &args)
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Run(RunCommand {
             name,
             item,
@@ -1205,7 +1297,7 @@ mod tests {
             info,
         }) = cli.command
         else {
-            panic!("expected Run command");
+            return Err(anyhow::anyhow!("expected Run command"));
         };
         let mut full = vec!["vaultwarden-cli"];
         full.extend_from_slice(&args);
@@ -1219,12 +1311,14 @@ mod tests {
         assert_eq!(collection, None);
         assert!(!info);
         assert_eq!(command, vec!["echo", "hello"]);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_run_parsing_with_multiple_implicit_names() {
+    fn test_cli_run_parsing_with_multiple_implicit_names() -> anyhow::Result<()> {
         let args = ["run", "My App", "Other App", "--", "echo", "hello"];
-        let cli = Cli::from_args(&["vaultwarden-cli"], &args).expect("parse cli");
+        let cli = Cli::from_args(&["vaultwarden-cli"], &args)
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Run(RunCommand {
             name,
             item,
@@ -1234,7 +1328,7 @@ mod tests {
             info,
         }) = cli.command
         else {
-            panic!("expected Run command");
+            return Err(anyhow::anyhow!("expected Run command"));
         };
         let mut full = vec!["vaultwarden-cli"];
         full.extend_from_slice(&args);
@@ -1248,12 +1342,14 @@ mod tests {
         assert_eq!(collection, None);
         assert!(!info);
         assert_eq!(command, vec!["echo", "hello"]);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_run_parsing_with_comma_separated_implicit_names() {
+    fn test_cli_run_parsing_with_comma_separated_implicit_names() -> anyhow::Result<()> {
         let args = ["run", "My App,Other App", "--", "echo", "hello"];
-        let cli = Cli::from_args(&["vaultwarden-cli"], &args).expect("parse cli");
+        let cli = Cli::from_args(&["vaultwarden-cli"], &args)
+            .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Run(RunCommand {
             name,
             item,
@@ -1263,7 +1359,7 @@ mod tests {
             info,
         }) = cli.command
         else {
-            panic!("expected Run command");
+            return Err(anyhow::anyhow!("expected Run command"));
         };
         let mut full = vec!["vaultwarden-cli"];
         full.extend_from_slice(&args);
@@ -1277,10 +1373,11 @@ mod tests {
         assert_eq!(collection, None);
         assert!(!info);
         assert_eq!(command, vec!["echo", "hello"]);
+        Ok(())
     }
 
     #[test]
-    fn test_cli_interpolate_parsing() {
+    fn test_cli_interpolate_parsing() -> anyhow::Result<()> {
         let cli = Cli::from_args(
             &["vaultwarden-cli"],
             &[
@@ -1292,17 +1389,18 @@ mod tests {
                 "--skip-missing",
             ],
         )
-        .expect("parse cli");
+        .map_err(|e| anyhow::anyhow!("parse cli: {}", e.output))?;
         let Commands::Interpolate(InterpolateCommand {
             file,
             output,
             skip_missing,
         }) = cli.command
         else {
-            panic!("expected Interpolate command");
+            return Err(anyhow::anyhow!("expected Interpolate command"));
         };
         assert_eq!(file, "config.yml");
         assert_eq!(output, Some("rendered.yml".to_string()));
         assert!(skip_missing);
+        Ok(())
     }
 }

@@ -848,6 +848,7 @@ pub struct FieldOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context;
 
     // CipherType tests
     mod cipher_type_tests {
@@ -931,31 +932,33 @@ mod tests {
         }
 
         #[test]
-        fn test_cipher_type_deserialization() {
+        fn test_cipher_type_deserialization() -> anyhow::Result<()> {
             assert_eq!(
-                serde_json::from_str::<CipherType>("1").unwrap(),
+                serde_json::from_str::<CipherType>("1").context("unwrap")?,
                 CipherType::Login
             );
             assert_eq!(
-                serde_json::from_str::<CipherType>("2").unwrap(),
+                serde_json::from_str::<CipherType>("2").context("unwrap")?,
                 CipherType::SecureNote
             );
             assert_eq!(
-                serde_json::from_str::<CipherType>("3").unwrap(),
+                serde_json::from_str::<CipherType>("3").context("unwrap")?,
                 CipherType::Card
             );
             assert_eq!(
-                serde_json::from_str::<CipherType>("4").unwrap(),
+                serde_json::from_str::<CipherType>("4").context("unwrap")?,
                 CipherType::Identity
             );
             assert_eq!(
-                serde_json::from_str::<CipherType>("5").unwrap(),
+                serde_json::from_str::<CipherType>("5").context("unwrap")?,
                 CipherType::SshKey
             );
             assert_eq!(
-                serde_json::from_str::<CipherType>("6").unwrap(),
+                serde_json::from_str::<CipherType>("6").context("unwrap")?,
                 CipherType::SshKey
             );
+
+            Ok(())
         }
 
         #[test]
@@ -977,15 +980,16 @@ mod tests {
         }
 
         #[test]
-        fn test_kdf_type_deserialization() {
+        fn test_kdf_type_deserialization() -> anyhow::Result<()> {
             assert_eq!(
-                serde_json::from_str::<KdfType>("0").unwrap(),
+                serde_json::from_str::<KdfType>("0").context("unwrap")?,
                 KdfType::Pbkdf2
             );
             assert_eq!(
-                serde_json::from_str::<KdfType>("1").unwrap(),
+                serde_json::from_str::<KdfType>("1").context("unwrap")?,
                 KdfType::Argon2id
             );
+            Ok(())
         }
 
         #[test]
@@ -1017,43 +1021,46 @@ mod tests {
         }
 
         #[test]
-        fn test_field_type_deserialization_numeric() {
+        fn test_field_type_deserialization_numeric() -> anyhow::Result<()> {
             assert_eq!(
-                serde_json::from_str::<FieldType>("0").unwrap(),
+                serde_json::from_str::<FieldType>("0").context("unwrap")?,
                 FieldType::Text
             );
             assert_eq!(
-                serde_json::from_str::<FieldType>("1").unwrap(),
+                serde_json::from_str::<FieldType>("1").context("unwrap")?,
                 FieldType::Hidden
             );
             assert_eq!(
-                serde_json::from_str::<FieldType>("2").unwrap(),
+                serde_json::from_str::<FieldType>("2").context("unwrap")?,
                 FieldType::Boolean
             );
             assert_eq!(
-                serde_json::from_str::<FieldType>("3").unwrap(),
+                serde_json::from_str::<FieldType>("3").context("unwrap")?,
                 FieldType::Linked
             );
+            Ok(())
         }
 
         #[test]
-        fn test_field_type_deserialization_string() {
+        fn test_field_type_deserialization_string() -> anyhow::Result<()> {
             assert_eq!(
-                serde_json::from_str::<FieldType>("\"0\"").unwrap(),
+                serde_json::from_str::<FieldType>("\"0\"").context("unwrap")?,
                 FieldType::Text
             );
             assert_eq!(
-                serde_json::from_str::<FieldType>("\"1\"").unwrap(),
+                serde_json::from_str::<FieldType>("\"1\"").context("unwrap")?,
                 FieldType::Hidden
             );
             assert_eq!(
-                serde_json::from_str::<FieldType>("\"2\"").unwrap(),
+                serde_json::from_str::<FieldType>("\"2\"").context("unwrap")?,
                 FieldType::Boolean
             );
             assert_eq!(
-                serde_json::from_str::<FieldType>("\"3\"").unwrap(),
+                serde_json::from_str::<FieldType>("\"3\"").context("unwrap")?,
                 FieldType::Linked
             );
+
+            Ok(())
         }
 
         #[test]
@@ -1082,59 +1089,62 @@ mod tests {
         }
 
         #[test]
-        fn test_uri_match_type_deserialization_numeric() {
+        fn test_uri_match_type_deserialization_numeric() -> anyhow::Result<()> {
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("0").unwrap(),
+                serde_json::from_str::<UriMatchType>("0").context("unwrap")?,
                 UriMatchType::Domain
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("1").unwrap(),
+                serde_json::from_str::<UriMatchType>("1").context("unwrap")?,
                 UriMatchType::Host
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("2").unwrap(),
+                serde_json::from_str::<UriMatchType>("2").context("unwrap")?,
                 UriMatchType::StartsWith
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("3").unwrap(),
+                serde_json::from_str::<UriMatchType>("3").context("unwrap")?,
                 UriMatchType::Exact
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("4").unwrap(),
+                serde_json::from_str::<UriMatchType>("4").context("unwrap")?,
                 UriMatchType::RegularExpression
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("5").unwrap(),
+                serde_json::from_str::<UriMatchType>("5").context("unwrap")?,
                 UriMatchType::Never
             );
+            Ok(())
         }
 
         #[test]
-        fn test_uri_match_type_deserialization_string() {
+        fn test_uri_match_type_deserialization_string() -> anyhow::Result<()> {
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("\"0\"").unwrap(),
+                serde_json::from_str::<UriMatchType>("\"0\"").context("unwrap")?,
                 UriMatchType::Domain
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("\"1\"").unwrap(),
+                serde_json::from_str::<UriMatchType>("\"1\"").context("unwrap")?,
                 UriMatchType::Host
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("\"2\"").unwrap(),
+                serde_json::from_str::<UriMatchType>("\"2\"").context("unwrap")?,
                 UriMatchType::StartsWith
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("\"3\"").unwrap(),
+                serde_json::from_str::<UriMatchType>("\"3\"").context("unwrap")?,
                 UriMatchType::Exact
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("\"4\"").unwrap(),
+                serde_json::from_str::<UriMatchType>("\"4\"").context("unwrap")?,
                 UriMatchType::RegularExpression
             );
             assert_eq!(
-                serde_json::from_str::<UriMatchType>("\"5\"").unwrap(),
+                serde_json::from_str::<UriMatchType>("\"5\"").context("unwrap")?,
                 UriMatchType::Never
             );
+
+            Ok(())
         }
 
         #[test]
@@ -1196,47 +1206,52 @@ mod tests {
         }
 
         #[test]
-        fn test_cipher_login_data() {
+        fn test_cipher_login_data() -> anyhow::Result<()> {
             let data = CipherData::Login(login_data());
-            let login = cipher_login_data(&data).unwrap();
+            let login = anyhow::Context::context(cipher_login_data(&data), "unwrap")?;
             assert_eq!(login.username.as_deref(), Some("user"));
             assert_eq!(login.password.as_deref(), Some("pass"));
             assert!(cipher_login_data(&CipherData::Card(card_data())).is_none());
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_card_data() {
+        fn test_cipher_card_data() -> anyhow::Result<()> {
             let data = CipherData::Card(card_data());
-            let card = cipher_card_data(&data).unwrap();
+            let card = anyhow::Context::context(cipher_card_data(&data), "unwrap")?;
             assert_eq!(card.cardholder_name.as_deref(), Some("holder"));
             assert_eq!(card.number.as_deref(), Some("4111"));
             assert!(cipher_card_data(&CipherData::Login(login_data())).is_none());
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_identity_data() {
+        fn test_cipher_identity_data() -> anyhow::Result<()> {
             let data = CipherData::Identity(identity_data());
-            let identity = cipher_identity_data(&data).unwrap();
+            let identity = anyhow::Context::context(cipher_identity_data(&data), "unwrap")?;
             assert_eq!(identity.first_name.as_deref(), Some("John"));
             assert_eq!(identity.email.as_deref(), Some("john@example.com"));
             assert!(cipher_identity_data(&CipherData::Login(login_data())).is_none());
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_secure_note_data() {
+        fn test_cipher_secure_note_data() -> anyhow::Result<()> {
             let data = CipherData::SecureNote(secure_note_data());
-            let note = cipher_secure_note_data(&data).unwrap();
+            let note = anyhow::Context::context(cipher_secure_note_data(&data), "unwrap")?;
             assert_eq!(note.r#type, Some(0));
             assert!(cipher_secure_note_data(&CipherData::Login(login_data())).is_none());
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_ssh_key_data() {
+        fn test_cipher_ssh_key_data() -> anyhow::Result<()> {
             let data = CipherData::SshKey(ssh_key_data());
-            let ssh = cipher_ssh_key_data(&data).unwrap();
+            let ssh = anyhow::Context::context(cipher_ssh_key_data(&data), "unwrap")?;
             assert_eq!(ssh.public_key.as_deref(), Some("public"));
             assert_eq!(ssh.fingerprint.as_deref(), Some("fingerprint"));
             assert!(cipher_ssh_key_data(&CipherData::Login(login_data())).is_none());
+            Ok(())
         }
     }
 
@@ -1244,9 +1259,9 @@ mod tests {
     mod cipher_tests {
         use super::*;
 
-        fn create_test_cipher() -> Cipher {
-            Cipher {
-                id: CipherId::new("test-id".to_string()).unwrap(),
+        fn create_test_cipher() -> anyhow::Result<Cipher> {
+            Ok(Cipher {
+                id: CipherId::new("test-id".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: Some("encrypted-name".to_string()),
@@ -1268,12 +1283,12 @@ mod tests {
                         r#match: None,
                     }]),
                 })),
-            }
+            })
         }
 
-        fn create_cipher_with_nested_data() -> Cipher {
-            Cipher {
-                id: CipherId::new("test-id".to_string()).unwrap(),
+        fn create_cipher_with_nested_data() -> anyhow::Result<Cipher> {
+            Ok(Cipher {
+                id: CipherId::new("test-id".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: None,
@@ -1301,12 +1316,12 @@ mod tests {
                     totp: None,
                     uris: None,
                 })),
-            }
+            })
         }
 
         #[test]
-        fn test_cipher_type_is_enum() {
-            let cipher = create_test_cipher();
+        fn test_cipher_type_is_enum() -> anyhow::Result<()> {
+            let cipher = create_test_cipher()?;
             assert_eq!(
                 cipher
                     .cipher_data
@@ -1314,31 +1329,35 @@ mod tests {
                     .map(super::super::CipherData::cipher_type),
                 Some(CipherType::Login)
             );
+            Ok(())
         }
 
         #[test]
-        fn test_get_name_from_direct_field() {
-            let cipher = create_test_cipher();
+        fn test_get_name_from_direct_field() -> anyhow::Result<()> {
+            let cipher = create_test_cipher()?;
             assert_eq!(cipher.get_name(), Some("encrypted-name"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_name_from_nested_data() {
-            let cipher = create_cipher_with_nested_data();
+        fn test_get_name_from_nested_data() -> anyhow::Result<()> {
+            let cipher = create_cipher_with_nested_data()?;
             assert_eq!(cipher.get_name(), Some("nested-name"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_name_prefers_direct_over_nested() {
-            let mut cipher = create_cipher_with_nested_data();
+        fn test_get_name_prefers_direct_over_nested() -> anyhow::Result<()> {
+            let mut cipher = create_cipher_with_nested_data()?;
             cipher.name = Some("direct-name".to_string());
             assert_eq!(cipher.get_name(), Some("direct-name"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_name_none() {
+        fn test_get_name_none() -> anyhow::Result<()> {
             let cipher = Cipher {
-                id: CipherId::new("test".to_string()).unwrap(),
+                id: CipherId::new("test".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: None,
@@ -1355,48 +1374,55 @@ mod tests {
                 })),
             };
             assert_eq!(cipher.get_name(), None);
+            Ok(())
         }
 
         #[test]
-        fn test_get_username_from_login() {
-            let cipher = create_test_cipher();
+        fn test_get_username_from_login() -> anyhow::Result<()> {
+            let cipher = create_test_cipher()?;
             assert_eq!(cipher.get_username(), Some("encrypted-username"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_username_from_nested_data() {
-            let cipher = create_cipher_with_nested_data();
+        fn test_get_username_from_nested_data() -> anyhow::Result<()> {
+            let cipher = create_cipher_with_nested_data()?;
             assert_eq!(cipher.get_username(), Some("nested-username"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_password_from_login() {
-            let cipher = create_test_cipher();
+        fn test_get_password_from_login() -> anyhow::Result<()> {
+            let cipher = create_test_cipher()?;
             assert_eq!(cipher.get_password(), Some("encrypted-password"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_password_from_nested_data() {
-            let cipher = create_cipher_with_nested_data();
+        fn test_get_password_from_nested_data() -> anyhow::Result<()> {
+            let cipher = create_cipher_with_nested_data()?;
             assert_eq!(cipher.get_password(), Some("nested-password"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_uri_from_login_uris() {
-            let cipher = create_test_cipher();
+        fn test_get_uri_from_login_uris() -> anyhow::Result<()> {
+            let cipher = create_test_cipher()?;
             assert_eq!(cipher.get_uri(), Some("encrypted-uri"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_uri_from_nested_data_direct() {
-            let cipher = create_cipher_with_nested_data();
+        fn test_get_uri_from_nested_data_direct() -> anyhow::Result<()> {
+            let cipher = create_cipher_with_nested_data()?;
             assert_eq!(cipher.get_uri(), Some("nested-uri"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_uri_from_nested_uris_array() {
+        fn test_get_uri_from_nested_uris_array() -> anyhow::Result<()> {
             let cipher = Cipher {
-                id: CipherId::new("test".to_string()).unwrap(),
+                id: CipherId::new("test".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: None,
@@ -1425,34 +1451,39 @@ mod tests {
                 })),
             };
             assert_eq!(cipher.get_uri(), Some("uri-from-array"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_notes_from_direct_field() {
-            let cipher = create_test_cipher();
+        fn test_get_notes_from_direct_field() -> anyhow::Result<()> {
+            let cipher = create_test_cipher()?;
             assert_eq!(cipher.get_notes(), Some("encrypted-notes"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_notes_from_nested_data() {
-            let cipher = create_cipher_with_nested_data();
+        fn test_get_notes_from_nested_data() -> anyhow::Result<()> {
+            let cipher = create_cipher_with_nested_data()?;
             assert_eq!(cipher.get_notes(), Some("nested-notes"));
+            Ok(())
         }
 
         #[test]
-        fn test_get_fields_from_direct() {
-            let cipher = create_test_cipher();
-            let fields = cipher.get_fields().unwrap();
+        fn test_get_fields_from_direct() -> anyhow::Result<()> {
+            let cipher = create_test_cipher()?;
+            let fields = anyhow::Context::context(cipher.get_fields(), "unwrap")?;
             assert_eq!(fields.len(), 1);
             assert_eq!(fields[0].name, Some("field-name".to_string()));
+            Ok(())
         }
 
         #[test]
-        fn test_get_fields_from_nested_data() {
-            let cipher = create_cipher_with_nested_data();
-            let fields = cipher.get_fields().unwrap();
+        fn test_get_fields_from_nested_data() -> anyhow::Result<()> {
+            let cipher = create_cipher_with_nested_data()?;
+            let fields = anyhow::Context::context(cipher.get_fields(), "unwrap")?;
             assert_eq!(fields.len(), 1);
             assert_eq!(fields[0].name, Some("nested-field".to_string()));
+            Ok(())
         }
     }
 
@@ -1461,56 +1492,60 @@ mod tests {
         use super::*;
 
         #[test]
-        fn test_token_response_deserialization() {
+        fn test_token_response_deserialization() -> anyhow::Result<()> {
             let json = r#"{
-                "access_token": "test-token",
-                "expires_in": 3600,
-                "token_type": "Bearer",
-                "refresh_token": "refresh-token",
-                "Key": "encrypted-key",
-                "KdfIterations": 600000
-            }"#;
+            "access_token": "test-token",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+            "refresh_token": "refresh-token",
+            "Key": "encrypted-key",
+            "KdfIterations": 600000
+        }"#;
 
-            let response: TokenResponse = serde_json::from_str(json).unwrap();
+            let response: TokenResponse =
+                anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(response.access_token, "test-token");
             assert_eq!(response.expires_in, 3600);
             assert_eq!(response.token_type, "Bearer");
             assert_eq!(response.refresh_token, Some("refresh-token".to_string()));
             assert_eq!(response.key, Some("encrypted-key".to_string()));
             assert_eq!(response.kdf_iterations, Some(600_000));
+            Ok(())
         }
 
         #[test]
-        fn test_token_response_lowercase_aliases() {
+        fn test_token_response_lowercase_aliases() -> anyhow::Result<()> {
             let json = r#"{
-                "access_token": "test-token",
-                "expires_in": 3600,
-                "token_type": "Bearer",
-                "key": "encrypted-key",
-                "kdfIterations": 100000
-            }"#;
+            "access_token": "test-token",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+            "key": "encrypted-key",
+            "kdfIterations": 100000
+        }"#;
 
-            let response: TokenResponse = serde_json::from_str(json).unwrap();
+            let response: TokenResponse =
+                anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(response.key, Some("encrypted-key".to_string()));
             assert_eq!(response.kdf_iterations, Some(100_000));
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_deserialization_with_login() {
+        fn test_cipher_deserialization_with_login() -> anyhow::Result<()> {
             let json = r#"{
-                "Id": "cipher-123",
-                "Type": 1,
-                "Name": "My Login",
-                "Login": {
-                    "Username": "user@example.com",
-                    "Password": "secret123",
-                    "Uris": [
-                        {"Uri": "https://example.com", "Match": 0}
-                    ]
-                }
-            }"#;
+            "Id": "cipher-123",
+            "Type": 1,
+            "Name": "My Login",
+            "Login": {
+                "Username": "user@example.com",
+                "Password": "secret123",
+                "Uris": [
+                    {"Uri": "https://example.com", "Match": 0}
+                ]
+            }
+        }"#;
 
-            let cipher: Cipher = serde_json::from_str(json).unwrap();
+            let cipher: Cipher = anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(cipher.id, "cipher-123");
             assert_eq!(
                 cipher
@@ -1523,135 +1558,146 @@ mod tests {
             assert_eq!(cipher.get_username(), Some("user@example.com"));
             assert_eq!(cipher.get_password(), Some("secret123"));
             assert_eq!(cipher.get_uri(), Some("https://example.com"));
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_deserialization_with_nested_data() {
+        fn test_cipher_deserialization_with_nested_data() -> anyhow::Result<()> {
             let json = r#"{
-                "id": "cipher-456",
-                "type": 1,
-                "data": {
-                    "name": "Nested Login",
-                    "username": "nested@example.com",
-                    "password": "nestedpass",
-                    "uri": "https://nested.com"
-                }
-            }"#;
+            "id": "cipher-456",
+            "type": 1,
+            "data": {
+                "name": "Nested Login",
+                "username": "nested@example.com",
+                "password": "nestedpass",
+                "uri": "https://nested.com"
+            }
+        }"#;
 
-            let cipher: Cipher = serde_json::from_str(json).unwrap();
+            let cipher: Cipher = anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(cipher.id, "cipher-456");
             assert_eq!(cipher.get_name(), Some("Nested Login"));
             assert_eq!(cipher.get_username(), Some("nested@example.com"));
             assert_eq!(cipher.get_uri(), Some("https://nested.com"));
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_deserialization_with_organization() {
+        fn test_cipher_deserialization_with_organization() -> anyhow::Result<()> {
             let json = r#"{
-                "Id": "cipher-789",
-                "Type": 1,
-                "OrganizationId": "org-123",
-                "Name": "Org Item"
-            }"#;
+            "Id": "cipher-789",
+            "Type": 1,
+            "OrganizationId": "org-123",
+            "Name": "Org Item"
+        }"#;
 
-            let cipher: Cipher = serde_json::from_str(json).unwrap();
+            let cipher: Cipher = anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(
                 cipher.organization_id,
-                Some(OrgId::new("org-123".to_string()).unwrap())
+                Some(OrgId::new("org-123".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?)
             );
+            Ok(())
         }
 
         #[test]
-        fn test_sync_response_deserialization() {
+        fn test_sync_response_deserialization() -> anyhow::Result<()> {
             let json = r#"{
-                "Ciphers": [],
-                "Folders": [],
-                "Collections": [],
-                "Profile": {
-                    "Id": "user-123",
-                    "Email": "user@example.com",
-                    "Name": "Test User",
-                    "Organizations": []
-                }
-            }"#;
+            "Ciphers": [],
+            "Folders": [],
+            "Collections": [],
+            "Profile": {
+                "Id": "user-123",
+                "Email": "user@example.com",
+                "Name": "Test User",
+                "Organizations": []
+            }
+        }"#;
 
-            let response: SyncResponse = serde_json::from_str(json).unwrap();
+            let response: SyncResponse =
+                anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert!(response.ciphers.is_empty());
             assert!(response.folders.is_empty());
             assert!(response.collections.is_empty());
             assert_eq!(response.profile.email, "user@example.com");
+            Ok(())
         }
 
         #[test]
-        fn test_sync_response_with_collections() {
+        fn test_sync_response_with_collections() -> anyhow::Result<()> {
             let json = r#"{
-                "Ciphers": [],
-                "Folders": [],
-                "Collections": [
-                    {"Id": "col-1", "Name": "encrypted-name", "OrganizationId": "org-1"},
-                    {"Id": "col-2", "Name": "encrypted-name-2", "OrganizationId": "org-1"}
-                ],
-                "Profile": {
-                    "Id": "user-123",
-                    "Email": "user@example.com",
-                    "Organizations": []
-                }
-            }"#;
+            "Ciphers": [],
+            "Folders": [],
+            "Collections": [
+                {"Id": "col-1", "Name": "encrypted-name", "OrganizationId": "org-1"},
+                {"Id": "col-2", "Name": "encrypted-name-2", "OrganizationId": "org-1"}
+            ],
+            "Profile": {
+                "Id": "user-123",
+                "Email": "user@example.com",
+                "Organizations": []
+            }
+        }"#;
 
-            let response: SyncResponse = serde_json::from_str(json).unwrap();
+            let response: SyncResponse =
+                anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(response.collections.len(), 2);
             assert_eq!(response.collections[0].id, "col-1");
             assert_eq!(response.collections[0].organization_id, "org-1");
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_with_collection_ids() {
+        fn test_cipher_with_collection_ids() -> anyhow::Result<()> {
             let json = r#"{
-                "Id": "cipher-abc",
-                "Type": 1,
-                "OrganizationId": "org-1",
-                "CollectionIds": ["col-1", "col-2"],
-                "Name": "Org Item"
-            }"#;
+            "Id": "cipher-abc",
+            "Type": 1,
+            "OrganizationId": "org-1",
+            "CollectionIds": ["col-1", "col-2"],
+            "Name": "Org Item"
+        }"#;
 
-            let cipher: Cipher = serde_json::from_str(json).unwrap();
+            let cipher: Cipher = anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(cipher.collection_ids.len(), 2);
             assert_eq!(cipher.collection_ids[0], "col-1");
             assert_eq!(cipher.collection_ids[1], "col-2");
+            Ok(())
         }
 
         #[test]
-        fn test_profile_with_organizations() {
+        fn test_profile_with_organizations() -> anyhow::Result<()> {
             let json = r#"{
-                "Id": "user-123",
-                "Email": "user@example.com",
-                "Organizations": [
-                    {"Id": "org-1", "Name": "Org One", "Key": "org-key-1"},
-                    {"Id": "org-2", "Name": "Org Two", "Key": "org-key-2"}
-                ]
-            }"#;
+            "Id": "user-123",
+            "Email": "user@example.com",
+            "Organizations": [
+                {"Id": "org-1", "Name": "Org One", "Key": "org-key-1"},
+                {"Id": "org-2", "Name": "Org Two", "Key": "org-key-2"}
+            ]
+        }"#;
 
-            let profile: Profile = serde_json::from_str(json).unwrap();
+            let profile: Profile = anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(profile.organizations.len(), 2);
             assert_eq!(profile.organizations[0].id, "org-1");
             assert_eq!(profile.organizations[1].key, Some("org-key-2".to_string()));
+            Ok(())
         }
 
         #[test]
-        fn test_field_data_types() {
+        fn test_field_data_types() -> anyhow::Result<()> {
             let json = r#"[
-                {"Name": "text-field", "Value": "text-value", "Type": 0},
-                {"Name": "hidden-field", "Value": "hidden-value", "Type": 1},
-                {"Name": "bool-field", "Value": "true", "Type": 2},
-                {"Name": "linked-field", "Value": "linked", "Type": 3}
-            ]"#;
+            {"Name": "text-field", "Value": "text-value", "Type": 0},
+            {"Name": "hidden-field", "Value": "hidden-value", "Type": 1},
+            {"Name": "bool-field", "Value": "true", "Type": 2},
+            {"Name": "linked-field", "Value": "linked", "Type": 3}
+        ]"#;
 
-            let fields: Vec<FieldData> = serde_json::from_str(json).unwrap();
+            let fields: Vec<FieldData> =
+                anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(fields.len(), 4);
             assert_eq!(fields[0].r#type, FieldType::Text);
             assert_eq!(fields[1].r#type, FieldType::Hidden);
             assert_eq!(fields[2].r#type, FieldType::Boolean);
             assert_eq!(fields[3].r#type, FieldType::Linked);
+            Ok(())
         }
 
         #[test]
@@ -1673,13 +1719,13 @@ mod tests {
         #[test]
         fn test_cipher_with_invalid_field_type_errors() {
             let json = r#"{
-                "Id": "cipher-with-bad-field",
-                "Type": 1,
-                "Name": "Encrypted Name",
-                "Fields": [
-                    {"Name": "api-key", "Value": "secret-value", "Type": "invalid"}
-                ]
-            }"#;
+            "Id": "cipher-with-bad-field",
+            "Type": 1,
+            "Name": "Encrypted Name",
+            "Fields": [
+                {"Name": "api-key", "Value": "secret-value", "Type": "invalid"}
+            ]
+        }"#;
 
             let result: Result<Cipher, _> = serde_json::from_str(json);
             assert!(
@@ -1689,36 +1735,40 @@ mod tests {
         }
 
         #[test]
-        fn test_card_data_deserialization() {
+        fn test_card_data_deserialization() -> anyhow::Result<()> {
             let json = r#"{
-                "CardholderName": "John Doe",
-                "Brand": "Visa",
-                "Number": "4111111111111111",
-                "ExpMonth": "12",
-                "ExpYear": "2025",
-                "Code": "123"
-            }"#;
+            "CardholderName": "John Doe",
+            "Brand": "Visa",
+            "Number": "4111111111111111",
+            "ExpMonth": "12",
+            "ExpYear": "2025",
+            "Code": "123"
+        }"#;
 
-            let card: CardData = serde_json::from_str(json).unwrap();
+            let card: CardData = anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(card.cardholder_name, Some("John Doe".to_string()));
             assert_eq!(card.brand, Some("Visa".to_string()));
             assert_eq!(card.code, Some("123".to_string()));
+
+            Ok(())
         }
 
         #[test]
-        fn test_identity_data_deserialization() {
+        fn test_identity_data_deserialization() -> anyhow::Result<()> {
             let json = r#"{
-                "Title": "Mr",
-                "FirstName": "John",
-                "LastName": "Doe",
-                "Email": "john@example.com",
-                "Phone": "555-1234"
-            }"#;
+            "Title": "Mr",
+            "FirstName": "John",
+            "LastName": "Doe",
+            "Email": "john@example.com",
+            "Phone": "555-1234"
+        }"#;
 
-            let identity: IdentityData = serde_json::from_str(json).unwrap();
+            let identity: IdentityData =
+                anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(identity.title, Some("Mr".to_string()));
             assert_eq!(identity.first_name, Some("John".to_string()));
             assert_eq!(identity.email, Some("john@example.com".to_string()));
+            Ok(())
         }
     }
 
@@ -1727,7 +1777,7 @@ mod tests {
         use super::*;
 
         #[test]
-        fn test_cipher_output_serialization() {
+        fn test_cipher_output_serialization() -> anyhow::Result<()> {
             let output = CipherOutput {
                 id: "test-id".to_string(),
                 cipher_type: "login".to_string(),
@@ -1742,16 +1792,17 @@ mod tests {
                 ssh_fingerprint: None,
             };
 
-            let json = serde_json::to_string(&output).unwrap();
+            let json = anyhow::Context::context(serde_json::to_string(&output), "unwrap")?;
             assert!(json.contains("\"id\":\"test-id\""));
             assert!(json.contains("\"type\":\"login\"")); // Note: uses "type" due to rename
             assert!(json.contains("\"username\":\"user@example.com\""));
             // Notes should be skipped because it's None
             assert!(!json.contains("\"notes\""));
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_output_with_fields() {
+        fn test_cipher_output_with_fields() -> anyhow::Result<()> {
             let output = CipherOutput {
                 id: "test-id".to_string(),
                 cipher_type: "login".to_string(),
@@ -1770,23 +1821,26 @@ mod tests {
                 ssh_fingerprint: None,
             };
 
-            let json = serde_json::to_string(&output).unwrap();
+            let json = anyhow::Context::context(serde_json::to_string(&output), "unwrap")?;
             assert!(json.contains("\"fields\""));
             assert!(json.contains("\"api-key\""));
             assert!(json.contains("\"hidden\":true"));
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_type_serialization() {
+        fn test_cipher_type_serialization() -> anyhow::Result<()> {
             let cipher_type = CipherType::Login;
-            let json = serde_json::to_string(&cipher_type).unwrap();
+            let json = anyhow::Context::context(serde_json::to_string(&cipher_type), "unwrap")?;
             assert_eq!(json, "\"Login\"");
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_type_deserialization_from_u8() {
+        fn test_cipher_type_deserialization_from_u8() -> anyhow::Result<()> {
             let cipher_json = r#"{"Id": "test", "Type": 1}"#;
-            let cipher: Cipher = serde_json::from_str(cipher_json).unwrap();
+            let cipher: Cipher =
+                anyhow::Context::context(serde_json::from_str(cipher_json), "unwrap")?;
             assert_eq!(
                 cipher
                     .cipher_data
@@ -1794,6 +1848,7 @@ mod tests {
                     .map(super::super::CipherData::cipher_type),
                 Some(CipherType::Login)
             );
+            Ok(())
         }
     }
 }

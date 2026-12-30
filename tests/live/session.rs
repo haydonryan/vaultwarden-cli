@@ -1,11 +1,4 @@
 //! Live tests: login, logout, lock, unlock, status.
-#![allow(
-    dead_code,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "live integration test fixtures use unwrap/expect/panic for setup"
-)]
 
 use crate::live_env::{FIXTURE_LOGIN_NAME, LiveTestEnv, TEST_PASSWORD};
 use predicates::prelude::*;
@@ -13,9 +6,9 @@ use predicates::prelude::*;
 // ── status ────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn status_when_not_logged_in() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn status_when_not_logged_in() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.clear_session();
 
@@ -24,12 +17,13 @@ async fn status_when_not_logged_in() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn status_when_logged_in_locked() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn status_when_logged_in_locked() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     // Remove keys so vault is locked.
     env.lock_vault();
@@ -41,12 +35,13 @@ async fn status_when_logged_in_locked() {
         .stdout(predicate::str::contains("Status: Logged in"))
         .stdout(predicate::str::contains(&env.email))
         .stdout(predicate::str::contains("Vault: Locked"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn status_when_logged_in_unlocked() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn status_when_logged_in_unlocked() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     // keys.json is written during provisioning → vault is unlocked.
 
@@ -56,14 +51,15 @@ async fn status_when_logged_in_unlocked() {
         .success()
         .stdout(predicate::str::contains("Status: Logged in"))
         .stdout(predicate::str::contains("Vault: Unlocked"));
+    Ok(())
 }
 
 // ── login ─────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn login_with_valid_credentials() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn login_with_valid_credentials() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     // Start from a clean slate — no existing config.
     env.clear_session();
@@ -82,12 +78,13 @@ async fn login_with_valid_credentials() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Login successful!"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn login_with_invalid_client_secret_fails() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn login_with_invalid_client_secret_fails() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.clear_session();
 
@@ -104,13 +101,17 @@ async fn login_with_invalid_client_secret_fails() {
         ])
         .assert()
         .failure()
-        .stderr(predicate::str::is_match("(?i)(login|auth|401|failed)").unwrap());
+        .stderr(anyhow::Context::context(
+            predicate::str::is_match("(?i)(login|auth|401|failed)"),
+            "unwrap",
+        )?);
+    Ok(())
 }
 
 #[tokio::test]
-async fn login_with_unreachable_server_fails() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn login_with_unreachable_server_fails() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.clear_session();
 
@@ -127,12 +128,13 @@ async fn login_with_unreachable_server_fails() {
         ])
         .assert()
         .failure();
+    Ok(())
 }
 
 #[tokio::test]
-async fn login_does_not_store_access_token_in_config_json() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn login_does_not_store_access_token_in_config_json() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.clear_session();
 
@@ -152,20 +154,23 @@ async fn login_does_not_store_access_token_in_config_json() {
         .success();
 
     // config.json must not contain the access_token.
-    let config_json =
-        std::fs::read_to_string(env.config_dir.join("config.json")).expect("config.json");
+    let config_json = anyhow::Context::context(
+        std::fs::read_to_string(env.config_dir.join("config.json")),
+        "config.json",
+    )?;
     assert!(
         !config_json.contains("access_token"),
         "access_token found in config.json — it must be stored in tokens.json instead"
     );
+    Ok(())
 }
 
 // ── logout ────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn logout_clears_session() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn logout_clears_session() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
 
     // Confirm we start logged-in.
@@ -188,12 +193,13 @@ async fn logout_clears_session() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn logout_when_not_logged_in_is_graceful() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn logout_when_not_logged_in_is_graceful() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.clear_session();
 
@@ -203,14 +209,15 @@ async fn logout_when_not_logged_in_is_graceful() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Not currently logged in"));
+    Ok(())
 }
 
 // ── unlock ────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn unlock_with_correct_password_succeeds() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn unlock_with_correct_password_succeeds() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     // Remove keys so vault starts locked.
     env.lock_vault();
@@ -226,12 +233,13 @@ async fn unlock_with_correct_password_succeeds() {
         env.config_dir.join("keys.json").exists(),
         "keys.json not written after unlock"
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn unlock_with_wrong_password_fails() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn unlock_with_wrong_password_fails() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.lock_vault();
 
@@ -239,13 +247,17 @@ async fn unlock_with_wrong_password_fails() {
         .args(["unlock", "--password", "totally-wrong-password"])
         .assert()
         .failure()
-        .stderr(predicate::str::is_match("(?i)(password|decrypt|failed)").unwrap());
+        .stderr(anyhow::Context::context(
+            predicate::str::is_match("(?i)(password|decrypt|failed)"),
+            "unwrap",
+        )?);
+    Ok(())
 }
 
 #[tokio::test]
-async fn unlock_reads_password_from_env_var() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn unlock_reads_password_from_env_var() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.lock_vault();
 
@@ -255,14 +267,15 @@ async fn unlock_reads_password_from_env_var() {
         .assert()
         .success()
         .stdout(predicate::str::contains("unlocked"));
+    Ok(())
 }
 
 // ── lock ──────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn lock_clears_vault_keys() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn lock_clears_vault_keys() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     // Vault starts unlocked (keys.json present).
     assert!(env.config_dir.join("keys.json").exists());
@@ -278,25 +291,27 @@ async fn lock_clears_vault_keys() {
         !env.config_dir.join("keys.json").exists(),
         "keys.json still present after lock"
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn lock_when_already_locked_is_graceful() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn lock_when_already_locked_is_graceful() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.lock_vault();
 
     // Should not error — lock is idempotent.
     env.binary().arg("lock").assert().success();
+    Ok(())
 }
 
 // ── vault commands require unlock ─────────────────────────────────────────
 
 #[tokio::test]
-async fn list_requires_vault_unlocked() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn list_requires_vault_unlocked() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.lock_vault();
 
@@ -304,13 +319,17 @@ async fn list_requires_vault_unlocked() {
         .arg("list")
         .assert()
         .failure()
-        .stderr(predicate::str::is_match("(?i)(lock|unlock|key)").unwrap());
+        .stderr(anyhow::Context::context(
+            predicate::str::is_match("(?i)(lock|unlock|key)"),
+            "unwrap",
+        )?);
+    Ok(())
 }
 
 #[tokio::test]
-async fn get_requires_vault_unlocked() {
-    let Some(env) = LiveTestEnv::maybe_create().await else {
-        return;
+async fn get_requires_vault_unlocked() -> anyhow::Result<()> {
+    let Some(env) = LiveTestEnv::maybe_create().await? else {
+        return Ok(());
     };
     env.lock_vault();
 
@@ -318,5 +337,9 @@ async fn get_requires_vault_unlocked() {
         .args(["get", FIXTURE_LOGIN_NAME])
         .assert()
         .failure()
-        .stderr(predicate::str::is_match("(?i)(lock|unlock|key)").unwrap());
+        .stderr(anyhow::Context::context(
+            predicate::str::is_match("(?i)(lock|unlock|key)"),
+            "unwrap",
+        )?);
+    Ok(())
 }

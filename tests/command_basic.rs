@@ -1,11 +1,4 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    reason = "integration tests use unwrap/expect/panic for assertion setup"
-)]
-
-mod support;
+pub mod support;
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -14,35 +7,37 @@ use support::{
     env_lock, test_crypto_keys,
 };
 use vaultwarden_cli::config::Config;
-use vaultwarden_cli::crypto::KdfIterations;
+use vaultwarden_cli::crypto::{CryptoKeys, KdfIterations};
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[test]
-fn status_reports_logged_out_when_no_config_exists() {
-    let ctx = TestContext::new();
+fn status_reports_logged_out_when_no_config_exists() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("status")
         .assert()
         .success()
         .stdout(predicate::str::contains("Status: Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn logout_is_a_no_op_when_not_logged_in() {
-    let ctx = TestContext::new();
+fn logout_is_a_no_op_when_not_logged_in() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("logout")
         .assert()
         .success()
         .stdout(predicate::str::contains("Not currently logged in."));
+    Ok(())
 }
 
 #[test]
-fn run_requires_a_selector_when_not_searching_by_uri() {
-    let ctx = TestContext::new();
+fn run_requires_a_selector_when_not_searching_by_uri() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("run")
@@ -51,20 +46,23 @@ fn run_requires_a_selector_when_not_searching_by_uri() {
         .stderr(predicate::str::contains(
             "At least one of --name, --org, --folder, or --collection must be specified.",
         ));
+    Ok(())
 }
 
 #[test]
-fn status_reports_logged_in_locked_details_from_saved_config() {
-    let ctx = TestContext::new();
-    ctx.write_config(&Config {
-        server: Some("https://vault.example.com".to_string()),
-        client_id: Some("client-id".to_string()),
-        email: Some("user@example.com".to_string()),
-        access_token: Some("token".to_string()),
-        token_expiry: Some(1),
-        ..Default::default()
-    })
-    .unwrap();
+fn status_reports_logged_in_locked_details_from_saved_config() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some("https://vault.example.com".to_string()),
+            client_id: Some("client-id".to_string()),
+            email: Some("user@example.com".to_string()),
+            access_token: Some("token".to_string()),
+            token_expiry: Some(1),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
 
     ctx.binary()
         .arg("status")
@@ -78,18 +76,21 @@ fn status_reports_logged_in_locked_details_from_saved_config() {
         .stdout(predicate::str::contains("Email: user@example.com"))
         .stdout(predicate::str::contains("Token: Expired"))
         .stdout(predicate::str::contains("Vault: Locked"));
+    Ok(())
 }
 
 #[test]
-fn status_reports_unlocked_when_saved_keys_exist() {
-    let ctx = TestContext::new();
-    ctx.write_config(&Config {
-        server: Some("https://vault.example.com".to_string()),
-        access_token: Some("token".to_string()),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&test_crypto_keys()).unwrap();
+fn status_reports_unlocked_when_saved_keys_exist() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some("https://vault.example.com".to_string()),
+            access_token: Some("token".to_string()),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&test_crypto_keys()), "unwrap")?;
 
     ctx.binary()
         .arg("status")
@@ -97,25 +98,28 @@ fn status_reports_unlocked_when_saved_keys_exist() {
         .success()
         .stdout(predicate::str::contains("Status: Logged in"))
         .stdout(predicate::str::contains("Vault: Unlocked"));
+    Ok(())
 }
 
 #[test]
-fn unlock_reads_password_from_environment() {
-    let ctx = TestContext::new();
+fn unlock_reads_password_from_environment() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let email = "user@example.com";
     let password = "MySecurePassword123!"; // secrets-ignore: test fixture
     let keys = test_crypto_keys();
 
-    ctx.write_config(&Config {
-        server: Some("https://vault.example.com".to_string()),
-        email: Some(email.to_string()),
-        access_token: Some("token".to_string()),
-        token_expiry: Some(i64::MAX),
-        encrypted_key: Some(encrypted_user_key(password, email, 600_000, &keys)),
-        kdf_iterations: KdfIterations::new(600_000),
-        ..Default::default()
-    })
-    .unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some("https://vault.example.com".to_string()),
+            email: Some(email.to_string()),
+            access_token: Some("token".to_string()),
+            token_expiry: Some(i64::MAX),
+            encrypted_key: Some(encrypted_user_key(password, email, 600_000, &keys)?),
+            kdf_iterations: KdfIterations::new(600_000),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
 
     ctx.binary()
         .arg("unlock")
@@ -126,31 +130,34 @@ fn unlock_reads_password_from_environment() {
 
     let _guard = env_lock();
     let _allow_key_file = allow_insecure_key_file_fallback();
-    let saved = ctx.load_config().unwrap();
-    let saved_keys = saved.crypto_keys.expect("saved user keys");
+    let saved = anyhow::Context::context(ctx.load_config(), "unwrap")?;
+    let saved_keys = anyhow::Context::context(saved.crypto_keys, "saved user keys")?;
     assert_eq!(*saved_keys.enc_key_bytes(), *keys.enc_key_bytes());
     assert_eq!(*saved_keys.mac_key_bytes(), *keys.mac_key_bytes());
+    Ok(())
 }
 
 #[test]
-fn unlock_fails_when_keys_cannot_be_persisted() {
-    let ctx = TestContext::new();
+fn unlock_fails_when_keys_cannot_be_persisted() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let email = "user@example.com";
     let password = "MySecurePassword123!"; // secrets-ignore: test fixture
     let keys = test_crypto_keys();
 
-    ctx.write_config(&Config {
-        server: Some("https://vault.example.com".to_string()),
-        email: Some(email.to_string()),
-        access_token: Some("token".to_string()),
-        token_expiry: Some(i64::MAX),
-        encrypted_key: Some(encrypted_user_key(password, email, 600_000, &keys)),
-        kdf_iterations: KdfIterations::new(600_000),
-        ..Default::default()
-    })
-    .unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some("https://vault.example.com".to_string()),
+            email: Some(email.to_string()),
+            access_token: Some("token".to_string()),
+            token_expiry: Some(i64::MAX),
+            encrypted_key: Some(encrypted_user_key(password, email, 600_000, &keys)?),
+            kdf_iterations: KdfIterations::new(600_000),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
 
-    let mut cmd = Command::cargo_bin("vaultwarden-cli").unwrap();
+    let mut cmd = anyhow::Context::context(Command::cargo_bin("vaultwarden-cli"), "unwrap")?;
     cmd.env("HOME", ctx.home_dir())
         .env("XDG_CONFIG_HOME", ctx.config_root())
         .env("VAULTWARDEN_PASSWORD", password)
@@ -161,7 +168,7 @@ fn unlock_fails_when_keys_cannot_be_persisted() {
         .stdout(predicate::str::contains("Vault unlocked successfully!").not())
         .stderr(predicate::str::contains("Vault keys were not persisted"));
 
-    let saved = ctx.load_config().unwrap();
+    let saved = anyhow::Context::context(ctx.load_config(), "unwrap")?;
     assert!(
         saved.crypto_keys.is_none(),
         "unlock must not leave reusable saved keys when persistence failed"
@@ -170,11 +177,12 @@ fn unlock_fails_when_keys_cannot_be_persisted() {
         !ctx.keys_path().exists(),
         "keys.json should not be written without explicit fallback"
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_with_collection_scope_injects_all_matching_items() {
-    let ctx = TestContext::new();
+async fn run_with_collection_scope_injects_all_matching_items() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -238,14 +246,16 @@ async fn run_with_collection_scope_injects_all_matching_items() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -259,11 +269,12 @@ async fn run_with_collection_scope_injects_all_matching_items() {
         .stdout(predicate::str::contains("ALPHA_PASSWORD"))
         .stdout(predicate::str::contains("BETA_USERNAME"))
         .stdout(predicate::str::contains("BETA_PASSWORD"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_with_org_scope_includes_ssh_key_env_vars() {
-    let ctx = TestContext::new();
+async fn run_with_org_scope_includes_ssh_key_env_vars() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -329,14 +340,16 @@ async fn run_with_org_scope_includes_ssh_key_env_vars() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_keys(&keys, &[("org-1", &keys)]).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_keys(&keys, &[("org-1", &keys)]), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -354,11 +367,12 @@ async fn run_with_org_scope_includes_ssh_key_env_vars() {
         .stdout(predicate::str::contains("DEPLOY_KEY_SSH_PUBLIC_KEY"))
         .stdout(predicate::str::contains("DEPLOY_KEY_SSH_PRIVATE_KEY"))
         .stdout(predicate::str::contains("DEPLOY_KEY_SSH_FINGERPRINT"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_with_multiple_name_flags_injects_multiple_items() {
-    let ctx = TestContext::new();
+async fn run_with_multiple_name_flags_injects_multiple_items() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -402,14 +416,16 @@ async fn run_with_multiple_name_flags_injects_multiple_items() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -425,11 +441,12 @@ async fn run_with_multiple_name_flags_injects_multiple_items() {
         .stdout(predicate::str::contains("ALPHA_PASSWORD"))
         .stdout(predicate::str::contains("BETA_USERNAME"))
         .stdout(predicate::str::contains("BETA_PASSWORD"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_with_implicit_name_injects_matching_item() {
-    let ctx = TestContext::new();
+async fn run_with_implicit_name_injects_matching_item() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -463,14 +480,16 @@ async fn run_with_implicit_name_injects_matching_item() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -481,11 +500,12 @@ async fn run_with_implicit_name_injects_matching_item() {
         .success()
         .stdout(predicate::str::contains("ALPHA_USERNAME"))
         .stdout(predicate::str::contains("ALPHA_PASSWORD"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_injects_env_vars_into_child_process() {
-    let ctx = TestContext::new();
+async fn run_injects_env_vars_into_child_process() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -519,14 +539,16 @@ async fn run_injects_env_vars_into_child_process() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -540,11 +562,12 @@ async fn run_injects_env_vars_into_child_process() {
         .success()
         .stdout(predicate::str::contains("alice"))
         .stdout(predicate::str::contains("alpha-secret"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_injects_portable_env_vars_for_edge_case_item_names() {
-    let ctx = TestContext::new();
+async fn run_injects_portable_env_vars_for_edge_case_item_names() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -578,14 +601,16 @@ async fn run_injects_portable_env_vars_for_edge_case_item_names() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -599,11 +624,12 @@ async fn run_injects_portable_env_vars_for_edge_case_item_names() {
         .success()
         .stdout(predicate::str::contains("alice"))
         .stdout(predicate::str::contains("edge-secret"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_with_multiple_implicit_names_injects_multiple_items() {
-    let ctx = TestContext::new();
+async fn run_with_multiple_implicit_names_injects_multiple_items() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -647,14 +673,16 @@ async fn run_with_multiple_implicit_names_injects_multiple_items() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -668,11 +696,12 @@ async fn run_with_multiple_implicit_names_injects_multiple_items() {
         .stdout(predicate::str::contains("ALPHA_PASSWORD"))
         .stdout(predicate::str::contains("BETA_USERNAME"))
         .stdout(predicate::str::contains("BETA_PASSWORD"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_with_comma_separated_implicit_names_injects_multiple_items() {
-    let ctx = TestContext::new();
+async fn run_with_comma_separated_implicit_names_injects_multiple_items() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -716,14 +745,16 @@ async fn run_with_comma_separated_implicit_names_injects_multiple_items() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -736,20 +767,23 @@ async fn run_with_comma_separated_implicit_names_injects_multiple_items() {
         .stdout(predicate::str::contains("ALPHA_PASSWORD"))
         .stdout(predicate::str::contains("BETA_USERNAME"))
         .stdout(predicate::str::contains("BETA_PASSWORD"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn interpolate_skip_missing_reports_unmatched_placeholders_on_stderr() {
-    let ctx = TestContext::new();
+async fn interpolate_skip_missing_reports_unmatched_placeholders_on_stderr() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
     let input_path = ctx.root().join("config.yml");
 
-    std::fs::write(
-        &input_path,
-        "username: ((Alpha.username))\npassword: ((Missing.password))\n",
-    )
-    .unwrap();
+    anyhow::Context::context(
+        std::fs::write(
+            &input_path,
+            "username: ((Alpha.username))\npassword: ((Missing.password))\n",
+        ),
+        "unwrap",
+    )?;
 
     let sync_response = serde_json::json!({
         "Ciphers": [
@@ -781,14 +815,16 @@ async fn interpolate_skip_missing_reports_unmatched_placeholders_on_stderr() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -804,11 +840,12 @@ async fn interpolate_skip_missing_reports_unmatched_placeholders_on_stderr() {
             "Unmatched placeholders left unchanged:",
         ))
         .stderr(predicate::str::contains("((Missing.password))"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_with_type_filter_shows_only_matching_items() {
-    let ctx = TestContext::new();
+async fn list_with_type_filter_shows_only_matching_items() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -867,14 +904,16 @@ async fn list_with_type_filter_shows_only_matching_items() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -886,11 +925,12 @@ async fn list_with_type_filter_shows_only_matching_items() {
         .stdout(predicate::str::contains("ALPHA_LOGIN_USERNAME"))
         .stdout(predicate::str::contains("GAMMA_LOGIN_USERNAME"))
         .stdout(predicate::str::contains("BETA_NOTE_USERNAME").not());
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_with_search_filter_matches_decrypted_data() {
-    let ctx = TestContext::new();
+async fn list_with_search_filter_matches_decrypted_data() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -930,14 +970,16 @@ async fn list_with_search_filter_matches_decrypted_data() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -948,11 +990,12 @@ async fn list_with_search_filter_matches_decrypted_data() {
         .success()
         .stdout(predicate::str::contains("ALPHA_LOGIN_USERNAME"))
         .stdout(predicate::str::contains("BETA_LOGIN_USERNAME").not());
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_with_no_filters_shows_all_items() {
-    let ctx = TestContext::new();
+async fn list_with_no_filters_shows_all_items() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -990,14 +1033,16 @@ async fn list_with_no_filters_shows_all_items() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1006,11 +1051,12 @@ async fn list_with_no_filters_shows_all_items() {
         .success()
         .stdout(predicate::str::contains("ALPHA_LOGIN_USERNAME"))
         .stdout(predicate::str::contains("BETA_NOTE").not());
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_with_json_flag_includes_complete_items() {
-    let ctx = TestContext::new();
+async fn list_with_json_flag_includes_complete_items() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1048,14 +1094,16 @@ async fn list_with_json_flag_includes_complete_items() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1079,11 +1127,12 @@ async fn list_with_json_flag_includes_complete_items() {
         .stdout(predicate::str::contains("\"type\": \"login\""))
         .stdout(predicate::str::contains("\"name\": \"Alpha Login\""))
         .stdout(predicate::str::contains("\"name\": \"Beta Note\"").not());
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_json_requires_opt_in_when_stdout_is_captured() {
-    let ctx = TestContext::new();
+async fn list_json_requires_opt_in_when_stdout_is_captured() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1116,14 +1165,16 @@ async fn list_json_requires_opt_in_when_stdout_is_captured() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .env_remove("VAULTWARDEN_ALLOW_PLAINTEXT_JSON")
@@ -1154,11 +1205,12 @@ async fn list_json_requires_opt_in_when_stdout_is_captured() {
         .failure()
         .stderr(predicate::str::contains("Plaintext JSON output"))
         .stderr(predicate::str::contains("--allow-plaintext-json"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_items_returns_empty_json_array() {
-    let ctx = TestContext::new();
+async fn list_items_returns_empty_json_array() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1181,14 +1233,16 @@ async fn list_items_returns_empty_json_array() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1197,11 +1251,12 @@ async fn list_items_returns_empty_json_array() {
         .assert()
         .success()
         .stdout("[]\n");
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_with_type_filter_uses_server_side_type_query() {
-    let ctx = TestContext::new();
+async fn list_with_type_filter_uses_server_side_type_query() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1255,14 +1310,16 @@ async fn list_with_type_filter_uses_server_side_type_query() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1275,11 +1332,12 @@ async fn list_with_type_filter_uses_server_side_type_query() {
         .stdout(predicate::str::contains("DEPLOY_KEY_SSH_PRIVATE_KEY"))
         .stdout(predicate::str::contains("ALPHA_LOGIN_USERNAME").not())
         .stdout(predicate::str::contains("No items found.").not());
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_with_org_filter_uses_server_side_org_query() {
-    let ctx = TestContext::new();
+async fn list_with_org_filter_uses_server_side_org_query() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1330,14 +1388,16 @@ async fn list_with_org_filter_uses_server_side_org_query() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_keys(&keys, &[("org-1", &keys)]).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_keys(&keys, &[("org-1", &keys)]), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1347,11 +1407,12 @@ async fn list_with_org_filter_uses_server_side_org_query() {
         .assert()
         .success()
         .stdout(predicate::str::contains("ORG_LOGIN_USERNAME"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_with_collection_filter_uses_server_side_collection_query() {
-    let ctx = TestContext::new();
+async fn list_with_collection_filter_uses_server_side_collection_query() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1403,14 +1464,16 @@ async fn list_with_collection_filter_uses_server_side_collection_query() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1420,11 +1483,12 @@ async fn list_with_collection_filter_uses_server_side_collection_query() {
         .assert()
         .success()
         .stdout(predicate::str::contains("COLLECTION_LOGIN_USERNAME"));
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_skips_cipher_when_org_keys_are_missing() {
-    let ctx = TestContext::new();
+async fn list_skips_cipher_when_org_keys_are_missing() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1468,14 +1532,16 @@ async fn list_skips_cipher_when_org_keys_are_missing() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1489,11 +1555,12 @@ async fn list_skips_cipher_when_org_keys_are_missing() {
                 predicate::str::contains("Organization key not available for org org-1"),
             ),
         );
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_skips_cipher_when_decryption_fails() {
-    let ctx = TestContext::new();
+async fn list_skips_cipher_when_decryption_fails() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1537,14 +1604,16 @@ async fn list_skips_cipher_when_decryption_fails() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1556,11 +1625,12 @@ async fn list_skips_cipher_when_decryption_fails() {
         .stderr(predicate::str::contains(
             "Warning: Failed to decrypt cipher cipher-bad",
         ));
+    Ok(())
 }
 
 #[tokio::test]
-async fn list_uses_sync_ciphers_without_ciphers_endpoint_fallback() {
-    let ctx = TestContext::new();
+async fn list_uses_sync_ciphers_without_ciphers_endpoint_fallback() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1592,14 +1662,16 @@ async fn list_uses_sync_ciphers_without_ciphers_endpoint_fallback() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1609,11 +1681,12 @@ async fn list_uses_sync_ciphers_without_ciphers_endpoint_fallback() {
         .success()
         .stdout(predicate::str::contains("\"name\": \"Alpha Login\""))
         .stderr(predicate::str::contains("Could not load /api/ciphers").not());
+    Ok(())
 }
 
 #[test]
-fn get_rejects_unknown_two_position_form_before_vault_access() {
-    let ctx = TestContext::new();
+fn get_rejects_unknown_two_position_form_before_vault_access() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .args(["get", "password", "some-item"])
@@ -1622,11 +1695,12 @@ fn get_rejects_unknown_two_position_form_before_vault_access() {
         .stderr(predicate::str::contains("Unknown two-position get form"))
         .stderr(predicate::str::contains("get totp <id-or-search>"))
         .stderr(predicate::str::contains("Not logged in").not());
+    Ok(())
 }
 
 #[tokio::test]
-async fn get_totp_fallback_ignores_whitespace_only_seed() {
-    let ctx = TestContext::new();
+async fn get_totp_fallback_ignores_whitespace_only_seed() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
     let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -1663,164 +1737,87 @@ async fn get_totp_fallback_ignores_whitespace_only_seed() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
         .args(["get", "totp", "Matching Account"])
         .assert()
         .success()
-        .stdout(predicate::str::is_match(r"^[0-9]{6}\n$").unwrap());
+        .stdout(anyhow::Context::context(
+            predicate::str::is_match(r"^[0-9]{6}\n$"),
+            "unwrap",
+        )?);
+    Ok(())
+}
+
+fn totp_sync_fixture(keys: &CryptoKeys) -> serde_json::Value {
+    let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let ciphers = vec![
+        serde_json::json!({"Id": "totp-id", "Type": 1, "Name": encrypt_string_for_test("Primary Account", keys), "Login": {"Username": "deliberately-not-encrypted", "Password": "deliberately-not-encrypted", "Totp": encrypt_string_for_test(seed, keys)}}),
+        serde_json::json!({"Id": "team-1", "Type": 1, "Name": encrypt_string_for_test("Team Alpha", keys), "Login": {"Totp": encrypt_string_for_test(seed, keys)}}),
+        serde_json::json!({"Id": "team-2", "Type": 1, "Name": encrypt_string_for_test("Team Beta", keys), "Login": {"Totp": encrypt_string_for_test(seed, keys)}}),
+        serde_json::json!({"Id": "username-search-id", "Type": 1, "Name": encrypt_string_for_test("Username Account", keys), "Login": {"Username": encrypt_string_for_test("CaseUser@example.com", keys), "Totp": encrypt_string_for_test(seed, keys)}}),
+        serde_json::json!({"Id": "uri-search-id", "Type": 1, "Name": encrypt_string_for_test("URI Account", keys), "Login": {"Totp": encrypt_string_for_test(seed, keys), "Uris": [{"Uri": encrypt_string_for_test("https://first.invalid", keys)}, {"Uri": encrypt_string_for_test("https://Second.Example.com/login", keys)}]}}),
+        serde_json::json!({"Id": "abcdef12-3456-7890-abcd-ef1234567890", "Type": 1, "Name": encrypt_string_for_test("Prefix Account", keys), "Login": {"Totp": encrypt_string_for_test(seed, keys)}}),
+        serde_json::json!({"Id": "mixed-usable", "Type": 1, "Name": encrypt_string_for_test("Mixed Result", keys), "Login": {"Totp": encrypt_string_for_test(seed, keys)}}),
+        serde_json::json!({"Id": "mixed-no-seed", "Type": 1, "Name": encrypt_string_for_test("Mixed Result", keys), "Login": {}}),
+        serde_json::json!({"Id": "mixed-whitespace-seed", "Type": 1, "Name": encrypt_string_for_test("Mixed Result", keys), "Login": {"Totp": encrypt_string_for_test(" \t\n", keys)}}),
+        serde_json::json!({"Id": "mixed-note", "Type": 2, "Name": encrypt_string_for_test("Mixed Result", keys), "SecureNote": {"Type": 0}}),
+        serde_json::json!({"Id": "deleted-active", "Type": 1, "Name": encrypt_string_for_test("Deleted Collision", keys), "Login": {"Totp": encrypt_string_for_test(seed, keys)}}),
+        serde_json::json!({"Id": "deleted-trashed", "Type": 1, "DeletedDate": "2026-07-29T12:00:00.000Z", "Name": encrypt_string_for_test("Deleted Collision", keys), "Login": {"Totp": encrypt_string_for_test(seed, keys)}}),
+        serde_json::json!({"Id": "note-id", "Type": 2, "Name": encrypt_string_for_test("TOTP Note", keys), "SecureNote": {"Type": 0}}),
+        serde_json::json!({"Id": "no-seed-id", "Type": 1, "Name": encrypt_string_for_test("No Seed", keys), "Login": {}}),
+        serde_json::json!({"Id": "whitespace-seed-id", "Type": 1, "Name": encrypt_string_for_test("Whitespace Seed", keys), "Login": {"Totp": encrypt_string_for_test(" \t\n", keys)}}),
+        serde_json::json!({"Id": "invalid-seed-id", "Type": 1, "Name": encrypt_string_for_test("Invalid Seed", keys), "Login": {"Totp": encrypt_string_for_test("0189-+/=", keys)}}),
+        serde_json::json!({"Id": "legacy-totp-item", "Type": 1, "Name": encrypt_string_for_test("totp", keys), "Login": {"Username": encrypt_string_for_test("legacy-user", keys), "Password": encrypt_string_for_test("legacy-password", keys)}}),
+    ];
+    serde_json::json!({
+        "Ciphers": ciphers,
+        "Folders": [],
+        "Collections": [],
+        "Profile": {"Id": "user-1", "Email": "user@example.com", "Organizations": []}
+    })
+}
+
+fn assert_totp_query_succeeds(ctx: &TestContext, query: &str) -> anyhow::Result<()> {
+    ctx.binary()
+        .arg("--allow-insecure-http")
+        .args(["get", "totp", query])
+        .assert()
+        .success()
+        .stdout(anyhow::Context::context(
+            predicate::str::is_match(r"^[0-9]{6}\n$"),
+            "unwrap",
+        )?);
+    Ok(())
+}
+
+fn assert_totp_query_fails(ctx: &TestContext, query: &str, expected: &str) {
+    ctx.binary()
+        .arg("--allow-insecure-http")
+        .args(["get", "totp", query])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(expected));
 }
 
 #[tokio::test]
-#[allow(
-    clippy::too_many_lines,
-    reason = "single integration test covers legacy get plus id/search error behavior"
-)]
-async fn get_totp_supports_id_and_search_errors_without_changing_legacy_get() {
-    let ctx = TestContext::new();
+async fn get_totp_supports_id_and_search_errors_without_changing_legacy_get() -> anyhow::Result<()>
+{
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
-    let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-
-    let sync_response = serde_json::json!({
-        "Ciphers": [
-            {
-                "Id": "totp-id",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Primary Account", &keys),
-                "Login": {
-                    "Username": "deliberately-not-encrypted",
-                    "Password": "deliberately-not-encrypted",
-                    "Totp": encrypt_string_for_test(seed, &keys)
-                }
-            },
-            {
-                "Id": "team-1",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Team Alpha", &keys),
-                "Login": { "Totp": encrypt_string_for_test(seed, &keys) }
-            },
-            {
-                "Id": "team-2",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Team Beta", &keys),
-                "Login": { "Totp": encrypt_string_for_test(seed, &keys) }
-            },
-            {
-                "Id": "username-search-id",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Username Account", &keys),
-                "Login": {
-                    "Username": encrypt_string_for_test("CaseUser@example.com", &keys),
-                    "Totp": encrypt_string_for_test(seed, &keys)
-                }
-            },
-            {
-                "Id": "uri-search-id",
-                "Type": 1,
-                "Name": encrypt_string_for_test("URI Account", &keys),
-                "Login": {
-                    "Totp": encrypt_string_for_test(seed, &keys),
-                    "Uris": [
-                        { "Uri": encrypt_string_for_test("https://first.invalid", &keys) },
-                        { "Uri": encrypt_string_for_test("https://Second.Example.com/login", &keys) }
-                    ]
-                }
-            },
-            {
-                "Id": "abcdef12-3456-7890-abcd-ef1234567890",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Prefix Account", &keys),
-                "Login": { "Totp": encrypt_string_for_test(seed, &keys) }
-            },
-            {
-                "Id": "mixed-usable",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Mixed Result", &keys),
-                "Login": { "Totp": encrypt_string_for_test(seed, &keys) }
-            },
-            {
-                "Id": "mixed-no-seed",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Mixed Result", &keys),
-                "Login": {}
-            },
-            {
-                "Id": "mixed-whitespace-seed",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Mixed Result", &keys),
-                "Login": { "Totp": encrypt_string_for_test(" \t\n", &keys) }
-            },
-            {
-                "Id": "mixed-note",
-                "Type": 2,
-                "Name": encrypt_string_for_test("Mixed Result", &keys),
-                "SecureNote": { "Type": 0 }
-            },
-            {
-                "Id": "deleted-active",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Deleted Collision", &keys),
-                "Login": { "Totp": encrypt_string_for_test(seed, &keys) }
-            },
-            {
-                "Id": "deleted-trashed",
-                "Type": 1,
-                "DeletedDate": "2026-07-29T12:00:00.000Z",
-                "Name": encrypt_string_for_test("Deleted Collision", &keys),
-                "Login": { "Totp": encrypt_string_for_test(seed, &keys) }
-            },
-            {
-                "Id": "note-id",
-                "Type": 2,
-                "Name": encrypt_string_for_test("TOTP Note", &keys),
-                "SecureNote": { "Type": 0 }
-            },
-            {
-                "Id": "no-seed-id",
-                "Type": 1,
-                "Name": encrypt_string_for_test("No Seed", &keys),
-                "Login": {}
-            },
-            {
-                "Id": "whitespace-seed-id",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Whitespace Seed", &keys),
-                "Login": { "Totp": encrypt_string_for_test(" \t\n", &keys) }
-            },
-            {
-                "Id": "invalid-seed-id",
-                "Type": 1,
-                "Name": encrypt_string_for_test("Invalid Seed", &keys),
-                "Login": { "Totp": encrypt_string_for_test("0189-+/=", &keys) }
-            },
-            {
-                "Id": "legacy-totp-item",
-                "Type": 1,
-                "Name": encrypt_string_for_test("totp", &keys),
-                "Login": {
-                    "Username": encrypt_string_for_test("legacy-user", &keys),
-                    "Password": encrypt_string_for_test("legacy-password", &keys)
-                }
-            }
-        ],
-        "Folders": [],
-        "Collections": [],
-        "Profile": {
-            "Id": "user-1",
-            "Email": "user@example.com",
-            "Organizations": []
-        }
-    });
+    let sync_response = totp_sync_fixture(&keys);
 
     Mock::given(method("GET"))
         .and(path("/api/sync"))
@@ -1830,14 +1827,16 @@ async fn get_totp_supports_id_and_search_errors_without_changing_legacy_get() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
     for query in [
         "totp-id",
@@ -1848,48 +1847,18 @@ async fn get_totp_supports_id_and_search_errors_without_changing_legacy_get() {
         "Mixed Result",
         "Deleted Collision",
     ] {
-        ctx.binary()
-            .arg("--allow-insecure-http")
-            .args(["get", "totp", query])
-            .assert()
-            .success()
-            .stdout(predicate::str::is_match(r"^[0-9]{6}\n$").unwrap());
+        assert_totp_query_succeeds(&ctx, query)?;
     }
 
-    ctx.binary()
-        .arg("--allow-insecure-http")
-        .args(["get", "totp", "Team"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("TOTP search 'Team' is ambiguous"));
-
-    ctx.binary()
-        .arg("--allow-insecure-http")
-        .args(["get", "totp", "abcdef1"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("TOTP item 'abcdef1' not found"));
-
-    ctx.binary()
-        .arg("--allow-insecure-http")
-        .args(["get", "totp", "note-id"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Selected item is not a login"));
-
-    ctx.binary()
-        .arg("--allow-insecure-http")
-        .args(["get", "totp", "no-seed-id"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Selected login has no TOTP seed"));
-
-    ctx.binary()
-        .arg("--allow-insecure-http")
-        .args(["get", "totp", "whitespace-seed-id"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Selected login has no TOTP seed"));
+    assert_totp_query_fails(&ctx, "Team", "TOTP search 'Team' is ambiguous");
+    assert_totp_query_fails(&ctx, "abcdef1", "TOTP item 'abcdef1' not found");
+    assert_totp_query_fails(&ctx, "note-id", "Selected item is not a login");
+    assert_totp_query_fails(&ctx, "no-seed-id", "Selected login has no TOTP seed");
+    assert_totp_query_fails(
+        &ctx,
+        "whitespace-seed-id",
+        "Selected login has no TOTP seed",
+    );
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -1908,11 +1877,12 @@ async fn get_totp_supports_id_and_search_errors_without_changing_legacy_get() {
         .stdout(predicate::str::contains(
             "\"password\": \"legacy-password\"",
         ));
+    Ok(())
 }
 
 #[tokio::test]
-async fn get_json_output_is_newline_terminated() {
-    let ctx = TestContext::new();
+async fn get_json_output_is_newline_terminated() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -1948,21 +1918,24 @@ async fn get_json_output_is_newline_terminated() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
-    let output = ctx
-        .binary()
-        .arg("--allow-insecure-http")
-        .args(["get", "GitHub"])
-        .output()
-        .unwrap();
+    let output = anyhow::Context::context(
+        ctx.binary()
+            .arg("--allow-insecure-http")
+            .args(["get", "GitHub"])
+            .output(),
+        "unwrap",
+    )?;
 
     assert!(output.status.success(), "get should succeed");
     assert!(
@@ -1970,13 +1943,15 @@ async fn get_json_output_is_newline_terminated() {
         "JSON output must be newline-terminated: {:?}",
         output.stdout
     );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let json: serde_json::Value =
+        anyhow::Context::context(serde_json::from_slice(&output.stdout), "unwrap")?;
     assert_eq!(json["name"].as_str().unwrap_or(""), "GitHub");
+    Ok(())
 }
 
 #[tokio::test]
-async fn run_strips_inherited_credential_env_vars_from_child() {
-    let ctx = TestContext::new();
+async fn run_strips_inherited_credential_env_vars_from_child() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
     let keys = test_crypto_keys();
     let mock_server = MockServer::start().await;
 
@@ -2012,30 +1987,33 @@ async fn run_strips_inherited_credential_env_vars_from_child() {
         .mount(&mock_server)
         .await;
 
-    ctx.write_config(&Config {
-        server: Some(mock_server.uri()),
-        access_token: Some("access-token".to_string()),
-        token_expiry: Some(i64::MAX),
-        ..Default::default()
-    })
-    .unwrap();
-    ctx.write_saved_user_keys(&keys).unwrap();
+    anyhow::Context::context(
+        ctx.write_config(&Config {
+            server: Some(mock_server.uri()),
+            access_token: Some("access-token".to_string()),
+            token_expiry: Some(i64::MAX),
+            ..Default::default()
+        }),
+        "unwrap",
+    )?;
+    anyhow::Context::context(ctx.write_saved_user_keys(&keys), "unwrap")?;
 
-    let output = ctx
-        .binary()
-        .env("VAULTWARDEN_LEAK", "vault-leak")
-        .env("BITWARDEN_LEAK", "bit-leak")
-        .arg("--allow-insecure-http")
-        .args([
-            "run",
-            "Alpha",
-            "--",
-            "sh",
-            "-c",
-            "printf '%s|%s' \"$VAULTWARDEN_LEAK\" \"$BITWARDEN_LEAK\"",
-        ])
-        .output()
-        .unwrap();
+    let output = anyhow::Context::context(
+        ctx.binary()
+            .env("VAULTWARDEN_LEAK", "vault-leak")
+            .env("BITWARDEN_LEAK", "bit-leak")
+            .arg("--allow-insecure-http")
+            .args([
+                "run",
+                "Alpha",
+                "--",
+                "sh",
+                "-c",
+                "printf '%s|%s' \"$VAULTWARDEN_LEAK\" \"$BITWARDEN_LEAK\"",
+            ])
+            .output(),
+        "unwrap",
+    )?;
 
     assert!(output.status.success(), "run should succeed");
     assert_eq!(
@@ -2043,4 +2021,5 @@ async fn run_strips_inherited_credential_env_vars_from_child() {
         "credential env vars must be stripped before spawning the child: {:?}",
         output.stdout
     );
+    Ok(())
 }

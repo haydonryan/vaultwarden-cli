@@ -229,13 +229,13 @@ pub fn write_secure(path: &std::path::Path, content: impl AsRef<[u8]>) -> Result
             drop(fs::remove_file(&temp_path));
             return Err(err);
         }
-        return Ok(());
+        Ok(())
     }
-    #[allow(
-        unreachable_code,
-        reason = "cfg-gated platform branches leave this fallback reachable on other targets"
-    )]
-    fs::write(path, content).map_err(|e| anyhow::anyhow!("Failed to write {}: {e}", path.display()))
+    #[cfg(not(unix))]
+    {
+        fs::write(path, content)
+            .map_err(|e| anyhow::anyhow!("Failed to write {}: {e}", path.display()))
+    }
 }
 
 /// Set owner-only permissions (0o700) on a directory.
@@ -251,10 +251,6 @@ fn set_secure_dir_permissions(path: &std::path::Path) -> Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))
             .with_context(|| format!("Failed to set secure permissions on {}", path.display()))?;
     }
-    #[allow(
-        unreachable_code,
-        reason = "cfg-gated platform branches leave this fallback reachable on other targets"
-    )]
     Ok(())
 }
 
@@ -264,10 +260,6 @@ fn set_secure_file_permissions(path: &std::path::Path) -> Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
             .with_context(|| format!("Failed to set secure permissions on {}", path.display()))?;
     }
-    #[allow(
-        unreachable_code,
-        reason = "cfg-gated platform branches leave this fallback reachable on other targets"
-    )]
     Ok(())
 }
 
@@ -731,10 +723,6 @@ impl Config {
     ///
     /// Returns an error if the keys cannot be serialized or written to the
     /// selected storage.
-    #[allow(
-        clippy::option_if_let_else,
-        reason = "explicit if-let keeps early-return error handling readable"
-    )]
     pub fn save_keys(&self) -> Result<KeyPersistenceOutcome> {
         // Store keys in the OS keyring instead of a plaintext file.
         // If keyring is unavailable, default to no-persist rather than writing
@@ -760,12 +748,12 @@ impl Config {
         // a stable keyring key and must fall back to file storage.  This is
         // a security degradation, so we warn explicitly rather than silently
         // downgrading.
-        let keyring_entry = match &self.client_id {
-            None => {
+        let keyring_entry = self.client_id.as_deref().map_or_else(
+            || {
                 emit_warning("Warning: client_id is not set — cannot use the system keyring.");
                 None
-            }
-            Some(client_id) => match keyring_entry_for_keys(client_id) {
+            },
+            |client_id| match keyring_entry_for_keys(client_id) {
                 Ok(entry) => Some(entry),
                 Err(err) => {
                     emit_warning(&format!(
@@ -775,7 +763,7 @@ impl Config {
                     None
                 }
             },
-        };
+        );
 
         // Stage 2: write to the keyring if we have an entry; otherwise file.
         if let Some(entry) = keyring_entry {
@@ -951,15 +939,11 @@ impl Config {
     /// # Errors
     ///
     /// Returns an error if the tokens cannot be serialized or written.
-    #[allow(
-        clippy::option_if_let_else,
-        reason = "explicit if-let keeps early-return error handling readable"
-    )]
     pub fn save_tokens(&self) -> Result<()> {
-        let access_token = match &self.access_token {
-            None => return Ok(()), // nothing to persist
-            Some(t) => t.clone(),
+        let Some(access_token) = self.access_token.as_ref() else {
+            return Ok(()); // nothing to persist
         };
+        let access_token = access_token.clone();
         let saved = SavedTokens {
             access_token,
             refresh_token: self.refresh_token.clone(),
@@ -969,15 +953,15 @@ impl Config {
 
         // Stage 1: determine whether we can attempt the keyring.
         // `client_id` is used as the keyring account discriminator.
-        let keyring_entry = match &self.client_id {
-            None => {
+        let keyring_entry = self.client_id.as_deref().map_or_else(
+            || {
                 emit_warning(
                     "Warning: client_id is not set — tokens will be stored in a \
                      file instead of the system keyring (less secure).",
                 );
                 None
-            }
-            Some(client_id) => match keyring_entry_for_tokens(client_id) {
+            },
+            |client_id| match keyring_entry_for_tokens(client_id) {
                 Ok(entry) => Some(entry),
                 Err(err) => {
                     emit_warning(&format!(
@@ -987,7 +971,7 @@ impl Config {
                     None
                 }
             },
-        };
+        );
 
         // Stage 2: write to keyring if available; otherwise file.
         if let Some(entry) = keyring_entry {
@@ -1169,16 +1153,19 @@ struct SavedKeys {
 }
 
 fn keyring_entry(client_id: &str) -> Result<Entry> {
+    #[cfg(not(test))]
     ensure_native_keyring_store()?;
     Ok(Entry::new("vaultwarden-cli", client_id)?)
 }
 
 fn keyring_entry_for_keys(client_id: &str) -> Result<Entry> {
+    #[cfg(not(test))]
     ensure_native_keyring_store()?;
     Ok(Entry::new("vaultwarden-cli", &format!("{client_id}:keys"))?)
 }
 
 fn keyring_entry_for_tokens(client_id: &str) -> Result<Entry> {
+    #[cfg(not(test))]
     ensure_native_keyring_store()?;
     Ok(Entry::new(
         "vaultwarden-cli",
@@ -1186,21 +1173,13 @@ fn keyring_entry_for_tokens(client_id: &str) -> Result<Entry> {
     )?)
 }
 
+#[cfg(not(test))]
 fn ensure_native_keyring_store() -> Result<()> {
     if keyring_core::get_default_store().is_some() {
         return Ok(());
     }
 
     install_native_keyring_store()
-}
-
-#[cfg(test)]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "test helper mirrors the fallible production install signature"
-)]
-const fn install_native_keyring_store() -> Result<()> {
-    Ok(())
 }
 
 #[cfg(not(test))]
@@ -1304,10 +1283,13 @@ mod tests {
     }
 
     impl MockKeyring {
-        fn install() -> Self {
+        fn install() -> anyhow::Result<Self> {
             let previous = keyring_core::unset_default_store();
-            keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
-            Self { previous }
+            keyring_core::set_default_store(anyhow::Context::context(
+                keyring_core::mock::Store::new(),
+                "unwrap",
+            )?);
+            Ok(Self { previous })
         }
     }
 
@@ -1321,19 +1303,23 @@ mod tests {
         }
     }
 
-    fn mock_entry(user: &str) -> Entry {
-        Entry::new("vaultwarden-cli", user).expect("mock keyring entry should be created")
+    fn mock_entry(user: &str) -> anyhow::Result<Entry> {
+        anyhow::Context::context(
+            Entry::new("vaultwarden-cli", user),
+            "mock keyring entry should be created",
+        )
     }
 
-    fn fail_next_keyring_call(entry: &Entry) {
-        let mock = entry
-            .as_any()
-            .downcast_ref::<keyring_core::mock::Cred>()
-            .expect("entry should come from mock keyring");
+    fn fail_next_keyring_call(entry: &Entry) -> anyhow::Result<()> {
+        let mock = anyhow::Context::context(
+            entry.as_any().downcast_ref::<keyring_core::mock::Cred>(),
+            "entry should come from mock keyring",
+        )?;
         mock.set_error(KeyringError::Invalid(
             "delete".to_string(),
             "simulated failure".to_string(),
         ));
+        Ok(())
     }
 
     // Config state tests
@@ -1450,112 +1436,125 @@ mod tests {
         }
 
         #[test]
-        fn require_logged_in_accepts_both_token_and_server() {
+        fn require_logged_in_accepts_both_token_and_server() -> anyhow::Result<()> {
             let session = logged_out(Config {
                 access_token: Some("token".to_string()),
                 server: Some("https://vault.example.com".to_string()),
                 ..Default::default()
             });
-            let locked = session
-                .require_logged_in()
-                .expect("token and server present should succeed");
+            let locked = anyhow::Context::context(
+                session.require_logged_in(),
+                "token and server present should succeed",
+            )?;
             assert_eq!(locked.access_token.as_deref(), Some("token"));
             assert_eq!(locked.server.as_deref(), Some("https://vault.example.com"));
+            Ok(())
         }
 
         #[test]
-        fn require_logged_in_rejects_token_without_server() {
+        fn require_logged_in_rejects_token_without_server() -> anyhow::Result<()> {
             let session = logged_out(Config {
                 access_token: Some("token".to_string()),
                 server: None,
                 ..Default::default()
             });
-            let err = session
-                .require_logged_in()
-                .expect_err("token without server must be rejected");
+            let err = anyhow::Context::context(
+                session.require_logged_in().err(),
+                "token without server must be rejected",
+            )?;
             assert!(
                 err.to_string().contains("Not logged in"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
 
         #[test]
-        fn require_logged_in_rejects_server_without_token() {
+        fn require_logged_in_rejects_server_without_token() -> anyhow::Result<()> {
             let session = logged_out(Config {
                 access_token: None,
                 server: Some("https://vault.example.com".to_string()),
                 ..Default::default()
             });
-            let err = session
-                .require_logged_in()
-                .expect_err("server without token must be rejected");
+            let err = anyhow::Context::context(
+                session.require_logged_in().err(),
+                "server without token must be rejected",
+            )?;
             assert!(
                 err.to_string().contains("Not logged in"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
 
         #[test]
-        fn require_unlocked_accepts_present_keys() {
+        fn require_unlocked_accepts_present_keys() -> anyhow::Result<()> {
             let session = logged_out(Config {
                 crypto_keys: Some(CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32])),
                 ..Default::default()
             });
-            let unlocked = session
-                .require_unlocked()
-                .expect("present keys should unlock");
+            let unlocked =
+                anyhow::Context::context(session.require_unlocked(), "present keys should unlock")?;
             assert!(unlocked.crypto_keys.is_some());
+            Ok(())
         }
 
         #[test]
-        fn require_unlocked_rejects_server_without_token_as_not_logged_in() {
+        fn require_unlocked_rejects_server_without_token_as_not_logged_in() -> anyhow::Result<()> {
             let session = logged_out(Config {
                 crypto_keys: None,
                 access_token: None,
                 server: Some("https://vault.example.com".to_string()),
                 ..Default::default()
             });
-            let err = session
-                .require_unlocked()
-                .expect_err("server without token must report not logged in");
+            let err = anyhow::Context::context(
+                session.require_unlocked().err(),
+                "server without token must report not logged in",
+            )?;
             assert!(
                 err.to_string().contains("Not logged in"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
 
         #[test]
-        fn require_unlocked_rejects_token_without_server_as_not_logged_in() {
+        fn require_unlocked_rejects_token_without_server_as_not_logged_in() -> anyhow::Result<()> {
             let session = logged_out(Config {
                 crypto_keys: None,
                 access_token: Some("token".to_string()),
                 server: None,
                 ..Default::default()
             });
-            let err = session
-                .require_unlocked()
-                .expect_err("token without server must report not logged in");
+            let err = anyhow::Context::context(
+                session.require_unlocked().err(),
+                "token without server must report not logged in",
+            )?;
             assert!(
                 err.to_string().contains("Not logged in"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
 
         #[test]
-        fn require_unlocked_reports_locked_vault_when_logged_in_without_keys() {
+        fn require_unlocked_reports_locked_vault_when_logged_in_without_keys() -> anyhow::Result<()>
+        {
             let session = logged_out(Config {
                 crypto_keys: None,
                 access_token: Some("token".to_string()),
                 server: Some("https://vault.example.com".to_string()),
                 ..Default::default()
             });
-            let err = session
-                .require_unlocked()
-                .expect_err("logged-in session without keys must report locked");
+            let err = anyhow::Context::context(
+                session.require_unlocked().err(),
+                "logged-in session without keys must report locked",
+            )?;
             assert!(
                 err.to_string().contains("Vault is locked"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
 
         #[test]
@@ -1578,28 +1577,38 @@ mod tests {
         use super::*;
 
         #[test]
-        fn store_and_get_client_secret_round_trip() {
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
-            store_client_secret("client-secret-roundtrip", "stored-secret")
-                .expect("storing a client secret should succeed");
+        fn store_and_get_client_secret_round_trip() -> anyhow::Result<()> {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
+            anyhow::Context::context(
+                store_client_secret("client-secret-roundtrip", "stored-secret"),
+                "storing a client secret should succeed",
+            )?;
             assert_eq!(
                 get_client_secret("client-secret-roundtrip")
-                    .expect("stored client secret should be retrievable"),
+                    .context("stored client secret should be retrievable")?,
                 "stored-secret"
             );
+            Ok(())
         }
 
         #[test]
-        fn get_client_secret_reports_missing_entry() {
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
-            let err = get_client_secret("client-secret-absent")
-                .expect_err("missing client secret must be reported");
+        fn get_client_secret_reports_missing_entry() -> anyhow::Result<()> {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
+            let err = anyhow::Context::context(
+                get_client_secret("client-secret-absent").err(),
+                "missing client secret must be reported",
+            )?;
             assert!(
                 err.to_string().contains("Client secret not found"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
     }
 
@@ -1607,92 +1616,114 @@ mod tests {
         use super::*;
 
         #[test]
-        fn delete_saved_keys_ignores_missing_keyring_entry() {
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
+        fn delete_saved_keys_ignores_missing_keyring_entry() -> anyhow::Result<()> {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
             let config = Config {
                 client_id: Some("client-keys-missing".to_string()),
                 ..Default::default()
             };
 
-            config
-                .delete_saved_keys()
-                .expect("missing keyring keys should be idempotent");
+            anyhow::Context::context(
+                config.delete_saved_keys(),
+                "missing keyring keys should be idempotent",
+            )?;
+            Ok(())
         }
 
         #[test]
-        fn delete_saved_keys_reports_keyring_delete_failure() {
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
-            let entry = mock_entry("client-keys-fail:keys");
-            entry.set_password("saved keys").unwrap();
-            fail_next_keyring_call(&entry);
+        fn delete_saved_keys_reports_keyring_delete_failure() -> anyhow::Result<()> {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
+            let entry = mock_entry("client-keys-fail:keys")?;
+            anyhow::Context::context(entry.set_password("saved keys"), "unwrap")?;
+            fail_next_keyring_call(&entry)?;
 
             let config = Config {
                 client_id: Some("client-keys-fail".to_string()),
                 ..Default::default()
             };
 
-            let err = config
-                .delete_saved_keys()
-                .expect_err("keyring delete failure should be reported");
+            let err = anyhow::Context::context(
+                config.delete_saved_keys().err(),
+                "keyring delete failure should be reported",
+            )?;
 
             assert!(
                 err.to_string()
                     .contains("Failed to delete saved vault keys from system keyring"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
 
         #[test]
-        fn delete_saved_tokens_reports_keyring_delete_failure() {
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
-            let entry = mock_entry("client-tokens-fail:tokens");
-            entry.set_password("saved tokens").unwrap();
-            fail_next_keyring_call(&entry);
+        fn delete_saved_tokens_reports_keyring_delete_failure() -> anyhow::Result<()> {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
+            let entry = mock_entry("client-tokens-fail:tokens")?;
+            anyhow::Context::context(entry.set_password("saved tokens"), "unwrap")?;
+            fail_next_keyring_call(&entry)?;
 
             let config = Config {
                 client_id: Some("client-tokens-fail".to_string()),
                 ..Default::default()
             };
 
-            let err = config
-                .delete_saved_tokens()
-                .expect_err("keyring token delete failure should be reported");
+            let err = anyhow::Context::context(
+                config.delete_saved_tokens().err(),
+                "keyring token delete failure should be reported",
+            )?;
 
             assert!(
                 err.to_string()
                     .contains("Failed to delete saved tokens from system keyring"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
 
         #[test]
-        fn delete_client_secret_ignores_missing_keyring_entry() {
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
+        fn delete_client_secret_ignores_missing_keyring_entry() -> anyhow::Result<()> {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
 
-            delete_client_secret("client-secret-missing")
-                .expect("missing client secret should be idempotent");
+            anyhow::Context::context(
+                delete_client_secret("client-secret-missing"),
+                "missing client secret should be idempotent",
+            )?;
+            Ok(())
         }
 
         #[test]
-        fn delete_client_secret_reports_keyring_delete_failure() {
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
-            let entry = mock_entry("client-secret-fail");
-            entry.set_password("client secret").unwrap();
-            fail_next_keyring_call(&entry);
+        fn delete_client_secret_reports_keyring_delete_failure() -> anyhow::Result<()> {
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
+            let entry = mock_entry("client-secret-fail")?;
+            anyhow::Context::context(entry.set_password("client secret"), "unwrap")?;
+            fail_next_keyring_call(&entry)?;
 
-            let err = delete_client_secret("client-secret-fail")
-                .expect_err("client secret delete failure should be reported");
+            let err = anyhow::Context::context(
+                delete_client_secret("client-secret-fail").err(),
+                "client secret delete failure should be reported",
+            )?;
 
             assert!(
                 err.to_string()
                     .contains("Failed to delete client secret from system keyring"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
     }
 
@@ -1701,7 +1732,7 @@ mod tests {
         use super::*;
 
         #[test]
-        fn test_get_keys_for_cipher_user_keys() {
+        fn test_get_keys_for_cipher_user_keys() -> anyhow::Result<()> {
             let user_keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
 
             let config = Config {
@@ -1709,12 +1740,13 @@ mod tests {
                 ..Default::default()
             };
 
-            let keys = config.get_keys_for_cipher(None).unwrap();
+            let keys = anyhow::Context::context(config.get_keys_for_cipher(None), "unwrap")?;
             assert_eq!(*keys.enc_key_bytes(), *user_keys.enc_key_bytes());
+            Ok(())
         }
 
         #[test]
-        fn test_get_keys_for_cipher_org_keys() {
+        fn test_get_keys_for_cipher_org_keys() -> anyhow::Result<()> {
             let user_keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
             let org_keys = CryptoKeys::from_key_bytes([3u8; 32], [4u8; 32]);
 
@@ -1722,12 +1754,15 @@ mod tests {
                 crypto_keys: Some(user_keys),
                 ..Default::default()
             };
-            config
-                .org_crypto_keys
-                .insert(OrgId::new("org-123".to_string()).unwrap(), org_keys.clone());
+            config.org_crypto_keys.insert(
+                OrgId::new("org-123".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                org_keys.clone(),
+            );
 
-            let keys = config.get_keys_for_cipher(Some("org-123")).unwrap();
+            let keys =
+                anyhow::Context::context(config.get_keys_for_cipher(Some("org-123")), "unwrap")?;
             assert_eq!(*keys.enc_key_bytes(), *org_keys.enc_key_bytes());
+            Ok(())
         }
 
         #[test]
@@ -1756,40 +1791,42 @@ mod tests {
         use super::*;
 
         #[test]
-        fn test_config_serialization_excludes_crypto_keys() {
+        fn test_config_serialization_excludes_crypto_keys() -> anyhow::Result<()> {
             let config = Config {
                 server: Some("https://vault.example.com".to_string()),
                 crypto_keys: Some(CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32])),
                 ..Default::default()
             };
 
-            let json = serde_json::to_string(&config).unwrap();
+            let json = anyhow::Context::context(serde_json::to_string(&config), "unwrap")?;
 
             // crypto_keys should not be in the serialized output (marked with skip)
             assert!(!json.contains("enc_key"));
             assert!(!json.contains("mac_key"));
             // But server should be there
             assert!(json.contains("vault.example.com"));
+
+            Ok(())
         }
 
         #[test]
-        fn test_config_deserialization() {
+        fn test_config_deserialization() -> anyhow::Result<()> {
             // access_token, refresh_token, and token_expiry use
             // #[serde(skip_serializing, default)]: they are NOT written to
             // config.json but ARE read back from legacy configs that still
             // contain them.  This lets upgrade code detect and migrate old
             // tokens into keyring / tokens.json storage.
             let json = r#"{
-                "server": "https://vault.example.com",
-                "client_id": "user.client-123",
-                "email": "user@example.com",
-                "access_token": "test-token",
-                "refresh_token": "test-refresh",
-                "token_expiry": 1234567890,
-                "kdf_iterations": 600000
-            }"#;
+            "server": "https://vault.example.com",
+            "client_id": "user.client-123",
+            "email": "user@example.com",
+            "access_token": "test-token",
+            "refresh_token": "test-refresh",
+            "token_expiry": 1234567890,
+            "kdf_iterations": 600000
+        }"#;
 
-            let config: Config = serde_json::from_str(json).unwrap();
+            let config: Config = anyhow::Context::context(serde_json::from_str(json), "unwrap")?;
             assert_eq!(config.server, Some("https://vault.example.com".to_string()));
             assert_eq!(config.client_id, Some("user.client-123".to_string()));
             assert_eq!(config.email, Some("user@example.com".to_string()));
@@ -1801,13 +1838,16 @@ mod tests {
             assert_eq!(config.token_expiry, Some(1_234_567_890));
             // Pure in-memory fields are never present in JSON.
             assert!(config.crypto_keys.is_none());
+            Ok(())
         }
 
         #[test]
-        fn test_config_deserialization_maps_zero_and_invalid_kdf_iterations_to_none() {
+        fn test_config_deserialization_maps_zero_and_invalid_kdf_iterations_to_none()
+        -> anyhow::Result<()> {
             for kdf_json in ["\"kdf_iterations\": 0", "\"kdf_iterations\": \"invalid\""] {
                 let json = format!(r#"{{ "server": "https://vault.example.com", {kdf_json} }}"#);
-                let config: Config = serde_json::from_str(&json).unwrap();
+                let config: Config =
+                    anyhow::Context::context(serde_json::from_str(&json), "unwrap")?;
                 assert_eq!(
                     config.kdf_iterations, None,
                     "expected kdf_iterations to fall back to None for {kdf_json}"
@@ -1815,13 +1855,16 @@ mod tests {
             }
 
             // A valid value is still preserved through the same deserializer.
-            let config: Config =
-                serde_json::from_str(r#"{ "server": "x", "kdf_iterations": 600000 }"#).unwrap();
+            let config: Config = anyhow::Context::context(
+                serde_json::from_str(r#"{ "server": "x", "kdf_iterations": 600000 }"#),
+                "unwrap",
+            )?;
             assert_eq!(config.kdf_iterations.map(KdfIterations::get), Some(600_000));
+            Ok(())
         }
 
         #[test]
-        fn test_config_serialization_excludes_tokens() {
+        fn test_config_serialization_excludes_tokens() -> anyhow::Result<()> {
             // Tokens held in memory must NOT be written back to config.json;
             // they are persisted separately via keyring / tokens.json.
             let config = Config {
@@ -1832,7 +1875,7 @@ mod tests {
                 ..Default::default()
             };
 
-            let json = serde_json::to_string(&config).unwrap();
+            let json = anyhow::Context::context(serde_json::to_string(&config), "unwrap")?;
 
             assert!(
                 !json.contains("access_token"),
@@ -1851,30 +1894,33 @@ mod tests {
                 "token value must not appear in config.json"
             );
             assert!(json.contains("vault.example.com"));
+            Ok(())
         }
 
         #[test]
-        fn test_config_with_org_keys() {
+        fn test_config_with_org_keys() -> anyhow::Result<()> {
             let mut config = Config::default();
             config.org_keys.insert(
-                OrgId::new("org-1".to_string()).unwrap(),
+                OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 "encrypted-key-1".to_string(),
             );
             config.org_keys.insert(
-                OrgId::new("org-2".to_string()).unwrap(),
+                OrgId::new("org-2".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 "encrypted-key-2".to_string(),
             );
 
-            let json = serde_json::to_string(&config).unwrap();
+            let json = anyhow::Context::context(serde_json::to_string(&config), "unwrap")?;
             assert!(json.contains("org-1"));
             assert!(json.contains("encrypted-key-1"));
 
-            let deserialized: Config = serde_json::from_str(&json).unwrap();
+            let deserialized: Config =
+                anyhow::Context::context(serde_json::from_str(&json), "unwrap")?;
             assert_eq!(deserialized.org_keys.len(), 2);
             assert_eq!(
                 deserialized.org_keys.get("org-1"),
                 Some(&"encrypted-key-1".to_string())
             );
+            Ok(())
         }
     }
 
@@ -1893,25 +1939,28 @@ mod tests {
         }
 
         #[test]
-        fn test_config_path_is_config_json() {
+        fn test_config_path_is_config_json() -> anyhow::Result<()> {
             let result = Config::config_path();
             assert!(result.is_ok());
-            let path = result.unwrap();
+            let path = anyhow::Context::context(result, "unwrap")?;
             assert!(path.ends_with("config.json"));
+            Ok(())
         }
 
         #[test]
-        fn test_keys_path_is_keys_json() {
+        fn test_keys_path_is_keys_json() -> anyhow::Result<()> {
             let result = Config::keys_path();
             assert!(result.is_ok());
-            let path = result.unwrap();
+            let path = anyhow::Context::context(result, "unwrap")?;
             assert!(path.ends_with("keys.json"));
+
+            Ok(())
         }
 
         // Test direct serialization/deserialization without filesystem
         #[test]
-        fn test_config_save_load_roundtrip() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_config_save_load_roundtrip() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let config_path = temp_dir.path().join("config.json");
 
             let config = Config {
@@ -1924,22 +1973,26 @@ mod tests {
             };
 
             // Save manually to temp location
-            let content = serde_json::to_string_pretty(&config).unwrap();
-            fs::write(&config_path, &content).unwrap();
+            let content =
+                anyhow::Context::context(serde_json::to_string_pretty(&config), "unwrap")?;
+            anyhow::Context::context(fs::write(&config_path, &content), "unwrap")?;
 
             // Load manually from temp location
-            let loaded_content = fs::read_to_string(&config_path).unwrap();
-            let loaded: Config = serde_json::from_str(&loaded_content).unwrap();
+            let loaded_content =
+                anyhow::Context::context(fs::read_to_string(&config_path), "unwrap")?;
+            let loaded: Config =
+                anyhow::Context::context(serde_json::from_str(&loaded_content), "unwrap")?;
 
             assert_eq!(loaded.server, config.server);
             assert_eq!(loaded.client_id, config.client_id);
             assert_eq!(loaded.email, config.email);
             assert_eq!(loaded.kdf_iterations, config.kdf_iterations);
+            Ok(())
         }
 
         #[test]
-        fn test_keys_save_load_roundtrip() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_keys_save_load_roundtrip() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let keys_path = temp_dir.path().join("keys.json");
 
             let config = Config {
@@ -1957,33 +2010,36 @@ mod tests {
                 user_keys,
                 org_keys: HashMap::new(),
             };
-            let content = serde_json::to_string(&saved).unwrap();
-            fs::write(&keys_path, &content).unwrap();
+            let content = anyhow::Context::context(serde_json::to_string(&saved), "unwrap")?;
+            anyhow::Context::context(fs::write(&keys_path, &content), "unwrap")?;
 
             // Load keys back
-            let loaded_content = fs::read_to_string(&keys_path).unwrap();
-            let loaded_saved: SavedKeys = serde_json::from_str(&loaded_content).unwrap();
+            let loaded_content =
+                anyhow::Context::context(fs::read_to_string(&keys_path), "unwrap")?;
+            let loaded_saved: SavedKeys =
+                anyhow::Context::context(serde_json::from_str(&loaded_content), "unwrap")?;
 
-            let keys_data = loaded_saved.user_keys.unwrap();
-            let enc_key = BASE64.decode(&keys_data.enc_key).unwrap();
-            let mac_key = BASE64.decode(&keys_data.mac_key).unwrap();
+            let keys_data = anyhow::Context::context(loaded_saved.user_keys, "unwrap")?;
+            let enc_key = anyhow::Context::context(BASE64.decode(&keys_data.enc_key), "unwrap")?;
+            let mac_key = anyhow::Context::context(BASE64.decode(&keys_data.mac_key), "unwrap")?;
 
             assert_eq!(enc_key, vec![0x42u8; 32]);
             assert_eq!(mac_key, vec![0x43u8; 32]);
+            Ok(())
         }
 
         #[test]
-        fn test_org_keys_save_load_roundtrip() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_org_keys_save_load_roundtrip() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let keys_path = temp_dir.path().join("keys.json");
 
             let mut config = Config::default();
             config.org_crypto_keys.insert(
-                OrgId::new("org-1".to_string()).unwrap(),
+                OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 CryptoKeys::from_key_bytes([0x11u8; 32], [0x12u8; 32]),
             );
             config.org_crypto_keys.insert(
-                OrgId::new("org-2".to_string()).unwrap(),
+                OrgId::new("org-2".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 CryptoKeys::from_key_bytes([0x21u8; 32], [0x22u8; 32]),
             );
 
@@ -2006,48 +2062,53 @@ mod tests {
                 user_keys: None,
                 org_keys,
             };
-            let content = serde_json::to_string(&saved).unwrap();
-            fs::write(&keys_path, &content).unwrap();
+            let content = anyhow::Context::context(serde_json::to_string(&saved), "unwrap")?;
+            anyhow::Context::context(fs::write(&keys_path, &content), "unwrap")?;
 
             // Load keys back
-            let loaded_content = fs::read_to_string(&keys_path).unwrap();
-            let loaded_saved: SavedKeys = serde_json::from_str(&loaded_content).unwrap();
+            let loaded_content =
+                anyhow::Context::context(fs::read_to_string(&keys_path), "unwrap")?;
+            let loaded_saved: SavedKeys =
+                anyhow::Context::context(serde_json::from_str(&loaded_content), "unwrap")?;
 
             assert_eq!(loaded_saved.org_keys.len(), 2);
 
             let org1_data = &loaded_saved.org_keys["org-1"];
-            let org1_enc = BASE64.decode(&org1_data.enc_key).unwrap();
+            let org1_enc = anyhow::Context::context(BASE64.decode(&org1_data.enc_key), "unwrap")?;
             assert_eq!(org1_enc, vec![0x11u8; 32]);
+            Ok(())
         }
 
         #[test]
-        fn test_delete_keys_file() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_delete_keys_file() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let keys_path = temp_dir.path().join("keys.json");
 
             // Create a file
-            fs::write(&keys_path, "{}").unwrap();
+            anyhow::Context::context(fs::write(&keys_path, "{}"), "unwrap")?;
             assert!(keys_path.exists());
 
             // Delete it
-            fs::remove_file(&keys_path).unwrap();
+            anyhow::Context::context(fs::remove_file(&keys_path), "unwrap")?;
             assert!(!keys_path.exists());
+            Ok(())
         }
 
         #[test]
-        fn test_delete_nonexistent_keys_ok() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_delete_nonexistent_keys_ok() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let keys_path = temp_dir.path().join("nonexistent.json");
 
             // Should not panic when file doesn't exist
             if keys_path.exists() {
-                fs::remove_file(&keys_path).unwrap();
+                anyhow::Context::context(fs::remove_file(&keys_path), "unwrap")?;
             }
             // No error expected
+            Ok(())
         }
 
         #[test]
-        fn test_clear_config_fields() {
+        fn test_clear_config_fields() -> anyhow::Result<()> {
             let mut config = Config {
                 server: Some("https://test.example.com".to_string()),
                 client_id: Some("test-client".to_string()),
@@ -2059,11 +2120,12 @@ mod tests {
                 crypto_keys: Some(CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32])),
                 ..Default::default()
             };
-            config
-                .org_keys
-                .insert(OrgId::new("org-1".to_string()).unwrap(), "key".to_string());
+            config.org_keys.insert(
+                OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                "key".to_string(),
+            );
             config.org_crypto_keys.insert(
-                OrgId::new("org-1".to_string()).unwrap(),
+                OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]),
             );
 
@@ -2090,109 +2152,120 @@ mod tests {
             // Server and client_id should remain (for re-login)
             assert!(config.server.is_some());
             assert!(config.client_id.is_some());
+            Ok(())
         }
 
         #[test]
-        fn test_load_empty_keys_file() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_load_empty_keys_file() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let keys_path = temp_dir.path().join("keys.json");
 
             // Write empty saved keys structure
             let saved = SavedKeys::default();
-            let content = serde_json::to_string(&saved).unwrap();
-            fs::write(&keys_path, &content).unwrap();
+            let content = anyhow::Context::context(serde_json::to_string(&saved), "unwrap")?;
+            anyhow::Context::context(fs::write(&keys_path, &content), "unwrap")?;
 
             // Load it back
-            let loaded_content = fs::read_to_string(&keys_path).unwrap();
-            let loaded: SavedKeys = serde_json::from_str(&loaded_content).unwrap();
+            let loaded_content =
+                anyhow::Context::context(fs::read_to_string(&keys_path), "unwrap")?;
+            let loaded: SavedKeys =
+                anyhow::Context::context(serde_json::from_str(&loaded_content), "unwrap")?;
 
             assert!(loaded.user_keys.is_none());
             assert!(loaded.org_keys.is_empty());
+            Ok(())
         }
 
         #[cfg(unix)]
         #[test]
-        fn test_write_secure_never_writes_through_symlink() {
+        fn test_write_secure_never_writes_through_symlink() -> anyhow::Result<()> {
             use std::os::unix::fs::symlink;
 
-            let temp_dir = TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let target_path = temp_dir.path().join("target.json");
             let link_path = temp_dir.path().join("config.json");
 
             // Target holds original content; a symlink sits where write_secure writes.
-            fs::write(&target_path, "original").unwrap();
-            symlink(&target_path, &link_path).unwrap();
+            anyhow::Context::context(fs::write(&target_path, "original"), "unwrap")?;
+            anyhow::Context::context(symlink(&target_path, &link_path), "unwrap")?;
 
-            write_secure(&link_path, b"malicious-overwrite").unwrap();
+            anyhow::Context::context(write_secure(&link_path, b"malicious-overwrite"), "unwrap")?;
 
             // write_secure must never write THROUGH the symlink: the linked-to
             // target is untouched. The atomic temp-file+rename replaces the
             // symlink entry itself with a regular file holding the new content.
-            assert_eq!(fs::read_to_string(&target_path).unwrap(), "original");
             assert_eq!(
-                fs::read_to_string(&link_path).unwrap(),
+                fs::read_to_string(&target_path).context("unwrap")?,
+                "original"
+            );
+            assert_eq!(
+                fs::read_to_string(&link_path).context("unwrap")?,
                 "malicious-overwrite"
             );
             // The link has been replaced by a regular file (not followed).
             assert!(
                 fs::symlink_metadata(&link_path)
-                    .unwrap()
+                    .context("unwrap")?
                     .file_type()
                     .is_file()
             );
+            Ok(())
         }
 
         #[cfg(unix)]
         #[test]
-        fn test_write_secure_uses_atomic_temp_file_rename() {
+        fn test_write_secure_uses_atomic_temp_file_rename() -> anyhow::Result<()> {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-            let temp_dir = TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let path = temp_dir.path().join("config.json");
 
             // First write establishes an inode; the second must replace it via
             // temp-file+rename (a brand-new inode), not truncate in place (which
             // would keep the same inode).
-            write_secure(&path, b"first").unwrap();
-            let original_ino = fs::metadata(&path).unwrap().ino();
+            anyhow::Context::context(write_secure(&path, b"first"), "unwrap")?;
+            let original_ino = anyhow::Context::context(fs::metadata(&path), "unwrap")?.ino();
 
-            write_secure(&path, b"second").unwrap();
+            anyhow::Context::context(write_secure(&path, b"second"), "unwrap")?;
 
             // Content is complete and correct.
-            assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+            assert_eq!(fs::read_to_string(&path).context("unwrap")?, "second");
             // Atomic rename replaced the file with a new inode.
-            let new_ino = fs::metadata(&path).unwrap().ino();
+            let new_ino = anyhow::Context::context(fs::metadata(&path), "unwrap")?.ino();
             assert_ne!(
                 new_ino, original_ino,
                 "write_secure must rename a new temp file over the target, not truncate in place"
             );
             // No temp-file litter remains in the directory.
-            let leftover: Vec<_> = fs::read_dir(temp_dir.path())
-                .unwrap()
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.contains(".tmp"))
-                .collect();
+            let leftover: Vec<_> =
+                anyhow::Context::context(fs::read_dir(temp_dir.path()), "unwrap")?
+                    .filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.contains(".tmp"))
+                    .collect();
             assert!(
                 leftover.is_empty(),
                 "temp files should be renamed away, found {leftover:?}"
             );
             // Permissions are exactly owner-only 0o600.
             assert_eq!(
-                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                fs::metadata(&path).context("unwrap")?.permissions().mode() & 0o777,
                 0o600
             );
+            Ok(())
         }
 
         #[cfg(unix)]
         #[test]
-        fn test_write_secure_cleans_temp_file_and_reports_first_error() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_write_secure_cleans_temp_file_and_reports_first_error() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let target_dir = temp_dir.path().join("target-dir");
-            fs::create_dir(&target_dir).unwrap();
+            anyhow::Context::context(fs::create_dir(&target_dir), "unwrap")?;
 
-            let err = write_secure(&target_dir, b"content")
-                .expect_err("renaming a temp file onto a directory must fail");
+            let err = anyhow::Context::context(
+                write_secure(&target_dir, b"content").err(),
+                "renaming a temp file onto a directory must fail",
+            )?;
             let message = err.to_string();
 
             // The failure is a rename error, not an exhausted retry loop: only
@@ -2206,16 +2279,17 @@ mod tests {
                 "a non-AlreadyExists error must not be retried 100 times: {message}"
             );
             // The failed attempt must remove its temp file, leaving no litter.
-            let leftover: Vec<_> = fs::read_dir(temp_dir.path())
-                .unwrap()
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.contains(".tmp"))
-                .collect();
+            let leftover: Vec<_> =
+                anyhow::Context::context(fs::read_dir(temp_dir.path()), "unwrap")?
+                    .filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.contains(".tmp"))
+                    .collect();
             assert!(
                 leftover.is_empty(),
                 "failed writes must remove the temp file, found {leftover:?}"
             );
+            Ok(())
         }
     }
 }

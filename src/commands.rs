@@ -62,35 +62,22 @@ use crate::config::{
     self, Config, KeyPersistenceOutcome, LoggedInLocked, LoggedInUnlocked, LoggedOut, Session,
 };
 use crate::crypto::{CryptoKeys, KdfIterations, MasterKey};
-#[allow(
-    unused_imports,
-    reason = "model imports are re-exported for downstream command modules"
-)]
 use crate::models::{
-    Cipher, CipherData, CipherId, CipherOutput, CipherType, CollectionId, FieldOutput, FolderId,
-    LoginData, OrgId, UserId,
+    Cipher, CipherData, CipherOutput, CipherType, CollectionId, FieldOutput, FolderId, OrgId,
 };
 
 struct TokenRefreshLock {
-    #[allow(
-        dead_code,
-        reason = "file handle holds the flock until TokenRefreshLock drops"
-    )]
-    file: File,
+    _file: File,
 }
 
 async fn acquire_token_refresh_lock(config: &Config) -> Result<TokenRefreshLock> {
     let path = config.token_refresh_lock_file_path()?;
-    tokio::task::spawn_blocking(move || acquire_token_refresh_lock_blocking(path))
+    tokio::task::spawn_blocking(move || acquire_token_refresh_lock_blocking(&path))
         .await
         .context("Token refresh lock task failed")?
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "lock helper owns the path so the blocking file lock outlives the borrow"
-)]
-fn acquire_token_refresh_lock_blocking(path: std::path::PathBuf) -> Result<TokenRefreshLock> {
+fn acquire_token_refresh_lock_blocking(path: &std::path::Path) -> Result<TokenRefreshLock> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create config directory {}", parent.display()))?;
@@ -100,11 +87,11 @@ fn acquire_token_refresh_lock_blocking(path: std::path::PathBuf) -> Result<Token
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)
+        .open(path)
         .with_context(|| format!("Failed to open token refresh lock at {}", path.display()))?;
     Fs4FileExt::lock(&file)
         .with_context(|| format!("Failed to lock token refresh state at {}", path.display()))?;
-    Ok(TokenRefreshLock { file })
+    Ok(TokenRefreshLock { _file: file })
 }
 
 /// Policy for plaintext JSON output when stdout is not a terminal.
@@ -639,10 +626,7 @@ fn cipher_matches_filters(
     true
 }
 
-#[allow(
-    dead_code,
-    reason = "retained for API parity and exercised by unit tests in this module"
-)]
+#[cfg(test)]
 fn find_cipher_output(
     ciphers: &[Cipher],
     config: &Config,
@@ -1024,10 +1008,7 @@ fn try_decrypt_cipher_subfield(
         .transpose()
 }
 
-#[allow(
-    dead_code,
-    reason = "retained for API parity and exercised by unit tests in this module"
-)]
+#[cfg(test)]
 fn decrypt_cipher(cipher: &Cipher, keys: &CryptoKeys) -> Result<CipherOutput> {
     decrypt_cipher_with_profile(cipher, keys, CipherDecryptionProfile::full())
 }
@@ -1172,10 +1153,6 @@ fn decrypt_optional_cipher_subfield(
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "per-field decryption and output assembly form one cohesive cipher profile pass"
-)]
 fn decrypt_cipher_with_profile(
     cipher: &Cipher,
     keys: &CryptoKeys,
@@ -1209,54 +1186,86 @@ fn decrypt_cipher_with_profile(
         profile.decrypt_present_standard_values,
     )?;
 
-    let decrypted_fields = if profile.field_names.is_included() {
-        cipher
-            .get_fields()
-            .map(|fields| {
-                fields
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, field)| {
-                        let encrypted_name = field.name.as_ref()?;
-                        Some((index, field, encrypted_name))
-                    })
-                    .map(|(index, field, encrypted_name)| {
-                        let name = keys.decrypt_to_string(encrypted_name).with_context(|| {
+    let decrypted_fields = decrypt_cipher_fields(cipher, keys, profile)?;
+
+    let (ssh_public_key, ssh_private_key, ssh_fingerprint) =
+        decrypt_cipher_ssh_keys(cipher, keys, profile)?;
+
+    Ok(CipherOutput {
+        id: cipher.id.to_string(),
+        cipher_type: cipher
+            .cipher_data
+            .as_ref()
+            .map_or(String::new(), |cd| cd.cipher_type().to_string()),
+        name: decrypted_name,
+        username: decrypted_username,
+        password: decrypted_password, // secrets-ignore: derived test data
+        uri: decrypted_uri,
+        notes: decrypted_notes,
+        fields: decrypted_fields,
+        ssh_public_key,
+        ssh_private_key,
+        ssh_fingerprint,
+    })
+}
+
+fn decrypt_cipher_fields(
+    cipher: &Cipher,
+    keys: &CryptoKeys,
+    profile: CipherDecryptionProfile,
+) -> Result<Option<Vec<FieldOutput>>> {
+    if !profile.field_names.is_included() {
+        return Ok(None);
+    }
+    cipher
+        .get_fields()
+        .map(|fields| {
+            fields
+                .iter()
+                .enumerate()
+                .filter_map(|(index, field)| {
+                    let encrypted_name = field.name.as_ref()?;
+                    Some((index, field, encrypted_name))
+                })
+                .map(|(index, field, encrypted_name)| {
+                    let name = keys.decrypt_to_string(encrypted_name).with_context(|| {
                         format!(
                             "failed to decrypt custom field name at index {index} for cipher {}",
                             cipher.id
                         )
                     })?;
-                        let value = field
-                            .value
-                            .as_ref()
-                            .map(|encrypted_value| {
-                                if !profile.field_values.is_decrypted() {
-                                    return Ok(String::new());
-                                }
-                                keys.decrypt_to_string(encrypted_value).with_context(|| {
+                    let value = field
+                        .value
+                        .as_ref()
+                        .map(|encrypted_value| {
+                            if !profile.field_values.is_decrypted() {
+                                return Ok(String::new());
+                            }
+                            keys.decrypt_to_string(encrypted_value).with_context(|| {
                                 format!(
                                     "failed to decrypt custom field '{name}' value for cipher {}",
                                     cipher.id
                                 )
                             })
-                            })
-                            .transpose()?
-                            .unwrap_or_else(String::new);
-                        Ok(FieldOutput {
-                            name,
-                            value,
-                            hidden: field.r#type.is_hidden(),
                         })
+                        .transpose()?
+                        .unwrap_or_else(String::new);
+                    Ok(FieldOutput {
+                        name,
+                        value,
+                        hidden: field.r#type.is_hidden(),
                     })
-                    .collect::<Result<Vec<_>>>()
-            })
-            .transpose()?
-    } else {
-        None
-    };
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()
+}
 
-    // Decrypt SSH key fields if present
+fn decrypt_cipher_ssh_keys(
+    cipher: &Cipher,
+    keys: &CryptoKeys,
+    profile: CipherDecryptionProfile,
+) -> Result<(Option<String>, Option<String>, Option<String>)> {
     let ssh_key_data = cipher.cipher_data.as_ref().and_then(|cd| {
         if let CipherData::SshKey(s) = cd {
             Some(s)
@@ -1288,23 +1297,7 @@ fn decrypt_cipher_with_profile(
         profile.ssh_fingerprint,
         profile.decrypt_present_standard_values,
     )?;
-
-    Ok(CipherOutput {
-        id: cipher.id.to_string(),
-        cipher_type: cipher
-            .cipher_data
-            .as_ref()
-            .map_or(String::new(), |cd| cd.cipher_type().to_string()),
-        name: decrypted_name,
-        username: decrypted_username,
-        password: decrypted_password, // secrets-ignore: derived test data
-        uri: decrypted_uri,
-        notes: decrypted_notes,
-        fields: decrypted_fields,
-        ssh_public_key,
-        ssh_private_key,
-        ssh_fingerprint,
-    })
+    Ok((ssh_public_key, ssh_private_key, ssh_fingerprint))
 }
 
 fn resolve_org_id(profile: &crate::models::Profile, org_filter: &str) -> Result<OrgId> {
@@ -2198,10 +2191,6 @@ fn get_field_string(field: Option<&str>, name: &str) -> Result<String> {
         .map(std::string::ToString::to_string)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "all output formats share one match and are kept together for readable dispatch"
-)]
 fn format_cipher_output(output: &CipherOutput, format: OutputFormat) -> Result<String> {
     match format {
         OutputFormat::Json => Ok(serde_json::to_string_pretty(output)?),
@@ -2306,10 +2295,6 @@ pub struct RunOptions<'a> {
 /// Returns an error if no selection filter is given, the vault data cannot
 /// be loaded, no matching item is found, or a selected item cannot be
 /// decrypted.
-#[allow(
-    clippy::too_many_lines,
-    reason = "interpolation, child launch, and secret cleanup form one linear run flow"
-)]
 pub async fn run_with_secrets(options: RunOptions<'_>) -> Result<CommandOutcome> {
     let RunOptions {
         requested_items,
@@ -2321,95 +2306,129 @@ pub async fn run_with_secrets(options: RunOptions<'_>) -> Result<CommandOutcome>
         command,
         opts,
     } = options;
+    let output_mode = if info_only {
+        RunOutputMode::InfoOnly
+    } else {
+        RunOutputMode::Inject
+    };
     if !search_by_uri
-        && requested_items.is_empty()
         && org_filter.is_none()
         && folder_filter.is_none()
         && collection_filter.is_none()
     {
-        anyhow::bail!(
-            "At least one of --name, --org, --folder, or --collection must be specified."
-        );
-    }
-    if !search_by_uri
-        && !requested_items.is_empty()
-        && org_filter.is_none()
-        && folder_filter.is_none()
-        && collection_filter.is_none()
-    {
-        let api_ctx = load_api_context(opts.allow_insecure_http).await?;
-        let mut outputs = Vec::with_capacity(requested_items.len());
-        let mut all_items_found_by_id = true;
-        for item in requested_items {
-            if let Ok(output) =
-                fetch_cipher_output_by_id(&api_ctx, item, CipherDecryptionProfile::run_env()).await
-            {
-                outputs.push(output);
-            } else {
-                all_items_found_by_id = false;
-                break;
-            }
-        }
-        if all_items_found_by_id {
-            return run_with_decrypted_outputs(
-                outputs,
-                if info_only {
-                    RunOutputMode::InfoOnly
-                } else {
-                    RunOutputMode::Inject
-                },
-                command,
+        if requested_items.is_empty() {
+            anyhow::bail!(
+                "At least one of --name, --org, --folder, or --collection must be specified."
             );
+        }
+        if let Some(outcome) =
+            try_run_requested_ids(requested_items, command, opts, output_mode).await?
+        {
+            return Ok(outcome);
         }
     }
 
     let ctx = load_sync_context(opts.allow_insecure_http).await?;
+    let (org_id_filter, collection_id_filter) = resolve_org_and_collection_filters(
+        &ctx.sync_response,
+        &ctx.config,
+        org_filter,
+        collection_filter,
+    )?;
+    let folder_id_filter = resolve_folder_filter(&ctx.sync_response, &ctx.config, folder_filter)?;
+    let outputs = select_run_outputs(
+        &ctx,
+        &RunSelection {
+            requested_items,
+            search_by_uri,
+            org_id: org_id_filter.as_deref(),
+            collection_id: collection_id_filter.as_deref(),
+            folder_id: folder_id_filter.as_deref(),
+        },
+    )
+    .await?;
 
-    let org_id_filter = org_filter
-        .map(|org| resolve_org_id(&ctx.sync_response.profile, org))
-        .transpose()?;
+    run_with_decrypted_outputs(outputs, output_mode, command)
+}
 
-    let folder_id_filter: Option<FolderId> = if let Some(folder) = folder_filter {
-        if let Some(f) = ctx.sync_response.folders.iter().find(|f| f.id == folder) {
-            Some(f.id.clone())
+async fn try_run_requested_ids(
+    requested_items: &[String],
+    command: &[String],
+    opts: &CommandOptions,
+    output_mode: RunOutputMode,
+) -> Result<Option<CommandOutcome>> {
+    let api_ctx = load_api_context(opts.allow_insecure_http).await?;
+    let mut outputs = Vec::with_capacity(requested_items.len());
+    let mut all_items_found_by_id = true;
+    for item in requested_items {
+        if let Ok(output) =
+            fetch_cipher_output_by_id(&api_ctx, item, CipherDecryptionProfile::run_env()).await
+        {
+            outputs.push(output);
         } else {
-            let user_keys = ctx.config.crypto_keys.as_ref().context("Vault locked")?;
-            let matched = ctx.sync_response.folders.iter().find(|f| {
-                user_keys
-                    .decrypt_to_string(&f.name)
-                    .is_ok_and(|n| n.eq_ignore_ascii_case(folder))
-            });
-            Some(
-                matched
-                    .with_context(|| format!("Folder '{folder}' not found"))?
-                    .id
-                    .clone(),
-            )
+            all_items_found_by_id = false;
+            break;
         }
+    }
+    if all_items_found_by_id {
+        Ok(Some(run_with_decrypted_outputs(
+            outputs,
+            output_mode,
+            command,
+        )?))
     } else {
-        None
-    };
+        Ok(None)
+    }
+}
 
-    let collection_id_filter = collection_filter
-        .map(|col| {
-            resolve_collection_id(
-                &ctx.sync_response.collections,
-                col,
-                org_id_filter.as_deref(),
-                &ctx.config,
-            )
-        })
-        .transpose()?;
+fn resolve_folder_filter(
+    sync_response: &crate::models::SyncResponse,
+    config: &Config,
+    folder_filter: Option<&str>,
+) -> Result<Option<FolderId>> {
+    let Some(folder) = folder_filter else {
+        return Ok(None);
+    };
+    if let Some(f) = sync_response.folders.iter().find(|f| f.id == folder) {
+        return Ok(Some(f.id.clone()));
+    }
+    let user_keys = config.crypto_keys.as_ref().context("Vault locked")?;
+    let matched = sync_response.folders.iter().find(|f| {
+        user_keys
+            .decrypt_to_string(&f.name)
+            .is_ok_and(|n| n.eq_ignore_ascii_case(folder))
+    });
+    Ok(Some(
+        matched
+            .with_context(|| format!("Folder '{folder}' not found"))?
+            .id
+            .clone(),
+    ))
+}
+
+struct RunSelection<'a> {
+    requested_items: &'a [String],
+    search_by_uri: bool,
+    org_id: Option<&'a str>,
+    collection_id: Option<&'a str>,
+    folder_id: Option<&'a str>,
+}
+
+async fn select_run_outputs(
+    ctx: &SyncContext,
+    selection: &RunSelection<'_>,
+) -> Result<Vec<CipherOutput>> {
+    let RunSelection {
+        requested_items,
+        search_by_uri,
+        org_id,
+        collection_id,
+        folder_id,
+    } = *selection;
 
     let matches_filters = |cipher: &Cipher| -> bool {
-        cipher_matches_filters(
-            cipher,
-            org_id_filter.as_deref(),
-            collection_id_filter.as_deref(),
-            folder_id_filter.as_deref(),
-        )
+        cipher_matches_filters(cipher, org_id, collection_id, folder_id)
     };
-
     let find_by_name_or_id = |name_or_id: &str| -> Result<CipherOutput> {
         find_cipher_output_by_name_or_id(
             &ctx.sync_response.ciphers,
@@ -2420,87 +2439,84 @@ pub async fn run_with_secrets(options: RunOptions<'_>) -> Result<CommandOutcome>
         )
     };
 
-    let outputs: Vec<CipherOutput> = if search_by_uri {
+    if search_by_uri {
         let uri = requested_items
             .first()
             .context("URI search requires a URI argument")?;
-        vec![find_cipher_output_by_uri(
+        return Ok(vec![find_cipher_output_by_uri(
             &ctx.sync_response.ciphers,
             &ctx.config,
             uri,
             matches_filters,
             CipherDecryptionProfile::run_env(),
-        )?]
-    } else if !requested_items.is_empty() {
-        requested_items
+        )?]);
+    }
+    if !requested_items.is_empty() {
+        return requested_items
             .iter()
             .map(|name| find_by_name_or_id(name))
-            .collect::<Result<Vec<_>>>()?
-    } else if folder_id_filter.is_none() {
-        let outputs = fetch_filtered_cipher_outputs(
-            &ctx,
+            .collect::<Result<Vec<_>>>();
+    }
+
+    let outputs = if folder_id.is_none() {
+        fetch_filtered_cipher_outputs(
+            ctx,
             FilterOptions {
-                org_id: org_id_filter.as_deref(),
-                collection_id: collection_id_filter.as_deref(),
+                org_id,
+                collection_id,
                 type_filter: None,
                 folder_id: None,
             },
             CipherDecryptionProfile::run_env(),
         )
-        .await?;
-        if outputs.is_empty() {
-            anyhow::bail!("No item found matching the specified filters");
-        }
-        outputs
+        .await?
     } else {
-        let mut outputs = Vec::new();
-        let mut failures = Vec::new();
-        for cipher in ctx
-            .sync_response
-            .ciphers
-            .iter()
-            .filter(|cipher| matches_filters(cipher))
-        {
-            let output = get_cipher_keys(&ctx.config, cipher)
-                .and_then(|keys| {
-                    decrypt_cipher_with_profile(cipher, keys, CipherDecryptionProfile::run_env())
-                })
-                .with_context(|| {
-                    format!(
-                        "selected filtered item '{}' could not be decrypted",
-                        cipher.id
-                    )
-                });
-            match output {
-                Ok(output) => outputs.push(output),
-                Err(err) => failures.push(format!("{}: {err:#}", cipher.id)),
-            }
-        }
-
-        if !failures.is_empty() {
-            anyhow::bail!(
-                "filtered run could not decrypt {} selected item(s): {}",
-                failures.len(),
-                failures.join("; ")
-            );
-        }
-
-        if outputs.is_empty() {
-            anyhow::bail!("No item found matching the specified filters");
-        }
-
-        outputs
+        decrypt_filtered_sync_ciphers(ctx, org_id, collection_id, folder_id)?
     };
+    if outputs.is_empty() {
+        anyhow::bail!("No item found matching the specified filters");
+    }
+    Ok(outputs)
+}
 
-    run_with_decrypted_outputs(
-        outputs,
-        if info_only {
-            RunOutputMode::InfoOnly
-        } else {
-            RunOutputMode::Inject
-        },
-        command,
-    )
+fn decrypt_filtered_sync_ciphers(
+    ctx: &SyncContext,
+    org_id: Option<&str>,
+    collection_id: Option<&str>,
+    folder_id: Option<&str>,
+) -> Result<Vec<CipherOutput>> {
+    let mut outputs = Vec::new();
+    let mut failures = Vec::new();
+    for cipher in ctx
+        .sync_response
+        .ciphers
+        .iter()
+        .filter(|cipher| cipher_matches_filters(cipher, org_id, collection_id, folder_id))
+    {
+        let output = get_cipher_keys(&ctx.config, cipher)
+            .and_then(|keys| {
+                decrypt_cipher_with_profile(cipher, keys, CipherDecryptionProfile::run_env())
+            })
+            .with_context(|| {
+                format!(
+                    "selected filtered item '{}' could not be decrypted",
+                    cipher.id
+                )
+            });
+        match output {
+            Ok(output) => outputs.push(output),
+            Err(err) => failures.push(format!("{}: {err:#}", cipher.id)),
+        }
+    }
+
+    if !failures.is_empty() {
+        anyhow::bail!(
+            "filtered run could not decrypt {} selected item(s): {}",
+            failures.len(),
+            failures.join("; ")
+        );
+    }
+    Ok(outputs)
 }
 
 /// Whether decrypted outputs are printed for inspection or injected into a child command.
@@ -2606,20 +2622,14 @@ fn run_with_decrypted_outputs(
 
 // ── Session-state helpers (used by tests, kept for backwards compat) ────────
 
-#[allow(
-    dead_code,
-    reason = "retained for API parity and exercised by unit tests in this module"
-)]
+#[cfg(test)]
 fn lock_loaded_config(config: &Config) -> Result<()> {
     config.delete_saved_keys()?;
     println!("Vault locked.");
     Ok(())
 }
 
-#[allow(
-    dead_code,
-    reason = "retained for API parity and exercised by unit tests in this module"
-)]
+#[cfg(test)]
 fn ensure_unlocked(config: &Config) -> Result<()> {
     if config.crypto_keys.is_none() {
         anyhow::bail!("Vault is locked. Please run 'vaultwarden-cli unlock' first.");
@@ -2627,10 +2637,7 @@ fn ensure_unlocked(config: &Config) -> Result<()> {
     Ok(())
 }
 
-#[allow(
-    dead_code,
-    reason = "retained for API parity and exercised by unit tests in this module"
-)]
+#[cfg(test)]
 fn logout_loaded_config(mut config: Config) -> Result<()> {
     if !config.is_logged_in() {
         println!("Not currently logged in.");
@@ -2650,6 +2657,7 @@ fn logout_loaded_config(mut config: Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{CipherId, LoginData, UserId};
     use std::time::Duration;
     use tokio::sync::Mutex;
 
@@ -2662,37 +2670,40 @@ mod tests {
         password: &str,
         uris: &[&str],
         keys: &CryptoKeys,
-    ) -> serde_json::Value {
+    ) -> anyhow::Result<serde_json::Value> {
         let enc_name = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
             name.as_bytes(),
             keys.enc_key_bytes(),
             keys.mac_key_bytes(),
-        );
+        )?;
         let enc_user = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
             username.as_bytes(),
             keys.enc_key_bytes(),
             keys.mac_key_bytes(),
-        );
+        )?;
         let enc_pass = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
             password.as_bytes(),
             keys.enc_key_bytes(),
             keys.mac_key_bytes(),
-        );
+        )?;
         let encrypted_uris = uris
             .iter()
             .map(|uri| {
-                serde_json::json!({
-                    "uri": crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
-                        uri.as_bytes(),
-                        keys.enc_key_bytes(),
-                        keys.mac_key_bytes(),
-                    ),
-                    "match": 0
+                crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
+                    uri.as_bytes(),
+                    keys.enc_key_bytes(),
+                    keys.mac_key_bytes(),
+                )
+                .map(|encrypted| {
+                    serde_json::json!({
+                        "uri": encrypted,
+                        "match": 0
+                    })
                 })
             })
-            .collect::<Vec<_>>();
+            .collect::<anyhow::Result<Vec<_>>>()?;
 
-        serde_json::json!({
+        Ok(serde_json::json!({
             "id": id,
             "type": 1,
             "name": enc_name,
@@ -2708,38 +2719,49 @@ mod tests {
             },
             "collectionIds": [],
             "organizationId": null
-        })
+        }))
     }
 
     mod time_tests {
         use super::*;
 
         #[test]
-        fn system_time_to_unix_seconds_rejects_pre_epoch_time() {
-            let err = system_time_to_unix_seconds(UNIX_EPOCH - Duration::from_secs(1)).unwrap_err();
+        fn system_time_to_unix_seconds_rejects_pre_epoch_time() -> anyhow::Result<()> {
+            let err = anyhow::Context::context(
+                system_time_to_unix_seconds(UNIX_EPOCH - Duration::from_secs(1)).err(),
+                "expected error",
+            )?;
             assert_eq!(err.to_string(), "System clock is before the Unix epoch");
+            Ok(())
         }
 
         #[test]
-        fn system_time_to_unix_seconds_returns_epoch_seconds() {
-            let seconds =
-                system_time_to_unix_seconds(UNIX_EPOCH + Duration::from_secs(1_234)).unwrap();
+        fn system_time_to_unix_seconds_returns_epoch_seconds() -> anyhow::Result<()> {
+            let seconds = anyhow::Context::context(
+                system_time_to_unix_seconds(UNIX_EPOCH + Duration::from_secs(1_234)),
+                "unwrap",
+            )?;
             assert_eq!(seconds, 1_234);
+            Ok(())
         }
 
         #[test]
-        fn unix_now_reports_current_epoch_seconds() {
-            let wall_clock = i64::try_from(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
+        fn unix_now_reports_current_epoch_seconds() -> anyhow::Result<()> {
+            let wall_clock = anyhow::Context::context(
+                i64::try_from(
+                    anyhow::Context::context(
+                        SystemTime::now().duration_since(UNIX_EPOCH),
+                        "unwrap",
+                    )?
                     .as_secs(),
-            )
-            .unwrap();
-            let now = unix_now().unwrap();
+                ),
+                "unwrap",
+            )?;
+            let now = anyhow::Context::context(unix_now(), "unwrap")?;
             assert!(now > 1_700_000_000, "unix_now must report a real timestamp");
             assert!(now >= wall_clock - 1);
             assert!(now <= wall_clock + 1);
+            Ok(())
         }
     }
 
@@ -2747,15 +2769,15 @@ mod tests {
         use super::*;
 
         #[test]
-        fn dropping_lock_releases_exclusive_flock() {
-            let temp_dir = tempfile::TempDir::new().unwrap();
+        fn dropping_lock_releases_exclusive_flock() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let path = temp_dir.path().join("refresh.lock");
-            let lock = acquire_token_refresh_lock_blocking(path.clone()).unwrap();
-            let probe = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&path)
-                .unwrap();
+            let lock =
+                anyhow::Context::context(acquire_token_refresh_lock_blocking(&path), "unwrap")?;
+            let probe = anyhow::Context::context(
+                OpenOptions::new().read(true).write(true).open(&path),
+                "unwrap",
+            )?;
 
             assert!(
                 Fs4FileExt::try_lock(&probe).is_err(),
@@ -2768,6 +2790,7 @@ mod tests {
                 Fs4FileExt::try_lock(&probe).is_ok(),
                 "dropping TokenRefreshLock must release the flock"
             );
+            Ok(())
         }
     }
 
@@ -2919,92 +2942,118 @@ mod tests {
         use super::*;
 
         #[test]
-        fn test_no_escaping_needed() {
-            assert_eq!(shell_quote_env_value("simple").unwrap(), "'simple'");
+        fn test_no_escaping_needed() -> anyhow::Result<()> {
             assert_eq!(
-                shell_quote_env_value("hello world").unwrap(),
+                shell_quote_env_value("simple").context("unwrap")?,
+                "'simple'"
+            );
+            assert_eq!(
+                shell_quote_env_value("hello world").context("unwrap")?,
                 "'hello world'"
             );
+
+            Ok(())
         }
 
         #[test]
-        fn test_quotes_shell_sensitive_bytes_without_expansion() {
+        fn test_quotes_shell_sensitive_bytes_without_expansion() -> anyhow::Result<()> {
             assert_eq!(
-                shell_quote_env_value("path\\to\\file \"$HOME\" `pwd`").unwrap(),
+                shell_quote_env_value("path\\to\\file \"$HOME\" `pwd`").context("unwrap")?,
                 "'path\\to\\file \"$HOME\" `pwd`'"
             );
+            Ok(())
         }
 
         #[test]
-        fn test_escapes_single_quotes() {
+        fn test_escapes_single_quotes() -> anyhow::Result<()> {
             assert_eq!(
-                shell_quote_env_value("can't stop").unwrap(),
+                shell_quote_env_value("can't stop").context("unwrap")?,
                 "'can'\\''t stop'"
             );
+            Ok(())
         }
 
         #[test]
-        fn test_quote_followed_by_escaped_sequence() {
+        fn test_quote_followed_by_escaped_sequence() -> anyhow::Result<()> {
             // Regression: a single quote immediately followed by an escaped
             // sequence (backslash) must both be preserved exactly, with the
             // quote escaped and the backslash left intact.
             let value = "it's a \\'weird\\' path";
             assert_eq!(
-                shell_quote_env_value(value).unwrap(),
+                shell_quote_env_value(value).context("unwrap")?,
                 "'it'\\''s a \\'\\''weird\\'\\'' path'"
             );
+            Ok(())
         }
 
         #[test]
         #[cfg(unix)]
-        fn test_quote_plus_escaped_sequence_round_trips_through_shell() {
+        fn test_quote_plus_escaped_sequence_round_trips_through_shell() -> anyhow::Result<()> {
             let value = "it's a \\'weird\\' path";
-            let assignment = format!("export SECRET={}", shell_quote_env_value(value).unwrap());
-            let output = Command::new("sh")
-                .arg("-c")
-                .arg(format!("{assignment}; printf %s \"$SECRET\""))
-                .output()
-                .unwrap();
+            let assignment = format!(
+                "export SECRET={}",
+                shell_quote_env_value(value).context("unwrap")?
+            );
+            let output = anyhow::Context::context(
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!("{assignment}; printf %s \"$SECRET\""))
+                    .output(),
+                "unwrap",
+            )?;
 
             assert!(output.status.success());
             assert_eq!(output.stdout, value.as_bytes());
+            Ok(())
         }
 
         #[test]
-        fn test_preserves_multiline_and_carriage_return_values() {
+        fn test_preserves_multiline_and_carriage_return_values() -> anyhow::Result<()> {
             assert_eq!(
-                shell_quote_env_value("line one\nline two\rline three").unwrap(),
+                shell_quote_env_value("line one\nline two\rline three").context("unwrap")?,
                 "'line one\nline two\rline three'"
             );
+            Ok(())
         }
 
         #[test]
-        fn test_empty_string() {
-            assert_eq!(shell_quote_env_value("").unwrap(), "''");
+        fn test_empty_string() -> anyhow::Result<()> {
+            assert_eq!(shell_quote_env_value("").context("unwrap")?, "''");
+            Ok(())
         }
 
         #[test]
-        fn test_rejects_nul() {
-            let err = shell_quote_env_value("before\0after").unwrap_err();
+        fn test_rejects_nul() -> anyhow::Result<()> {
+            let err = anyhow::Context::context(
+                shell_quote_env_value("before\0after").err(),
+                "expected error",
+            )?;
             assert!(
                 err.to_string()
                     .contains("env output cannot represent values containing NUL bytes")
             );
+            Ok(())
         }
 
         #[test]
         #[cfg(unix)]
-        fn test_export_assignment_round_trips_through_shell() {
+        fn test_export_assignment_round_trips_through_shell() -> anyhow::Result<()> {
             let value = "quote ' dollar $HOME backslash \\ newline\ncarriage\r backtick `pwd`";
-            let assignment = format!("export SECRET={}", shell_quote_env_value(value).unwrap());
-            let output = Command::new("sh")
-                .arg("-c")
-                .arg(format!("{assignment}; printf %s \"$SECRET\""))
-                .output()
-                .unwrap();
+            let assignment = format!(
+                "export SECRET={}",
+                shell_quote_env_value(value).context("unwrap")?
+            );
+            let output = anyhow::Context::context(
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!("{assignment}; printf %s \"$SECRET\""))
+                    .output(),
+                "unwrap",
+            )?;
 
             assert!(output.status.success());
             assert_eq!(output.stdout, value.as_bytes());
+            Ok(())
         }
     }
 
@@ -3012,17 +3061,21 @@ mod tests {
         use super::*;
 
         #[test]
-        fn test_parse_placeholder_valid() {
-            let (name, component) = parse_placeholder("s3.username").unwrap();
+        fn test_parse_placeholder_valid() -> anyhow::Result<()> {
+            let (name, component) =
+                anyhow::Context::context(parse_placeholder("s3.username"), "unwrap")?;
             assert_eq!(name, "s3");
             assert_eq!(component, "username");
+            Ok(())
         }
 
         #[test]
-        fn test_parse_placeholder_uses_last_dot() {
-            let (name, component) = parse_placeholder("path.to.s3.token").unwrap();
+        fn test_parse_placeholder_uses_last_dot() -> anyhow::Result<()> {
+            let (name, component) =
+                anyhow::Context::context(parse_placeholder("path.to.s3.token"), "unwrap")?;
             assert_eq!(name, "path.to.s3");
             assert_eq!(component, "token");
+            Ok(())
         }
 
         #[test]
@@ -3033,7 +3086,7 @@ mod tests {
         }
 
         #[test]
-        fn test_resolve_component() {
+        fn test_resolve_component() -> anyhow::Result<()> {
             let output = CipherOutput {
                 id: "1".to_string(),
                 cipher_type: "login".to_string(),
@@ -3052,18 +3105,31 @@ mod tests {
                 ssh_fingerprint: None,
             };
 
-            assert_eq!(resolve_component(&output, "username").unwrap(), "user");
-            assert_eq!(resolve_component(&output, "password").unwrap(), "pass");
             assert_eq!(
-                resolve_component(&output, "uri").unwrap(),
+                resolve_component(&output, "username").context("unwrap")?,
+                "user"
+            );
+            assert_eq!(
+                resolve_component(&output, "password").context("unwrap")?,
+                "pass"
+            );
+            assert_eq!(
+                resolve_component(&output, "uri").context("unwrap")?,
                 "https://example.com"
             );
-            assert_eq!(resolve_component(&output, "token").unwrap(), "tok-123");
-            assert_eq!(resolve_component(&output, "TOKEN").unwrap(), "tok-123");
+            assert_eq!(
+                resolve_component(&output, "token").context("unwrap")?,
+                "tok-123"
+            );
+            assert_eq!(
+                resolve_component(&output, "TOKEN").context("unwrap")?,
+                "tok-123"
+            );
+            Ok(())
         }
 
         #[test]
-        fn test_resolve_component_returns_notes_and_ssh_fields() {
+        fn test_resolve_component_returns_notes_and_ssh_fields() -> anyhow::Result<()> {
             let output = CipherOutput {
                 id: "1".to_string(),
                 cipher_type: "ssh".to_string(),
@@ -3078,40 +3144,48 @@ mod tests {
                 ssh_fingerprint: Some("SHA256:abc123".to_string()),
             };
 
-            assert_eq!(resolve_component(&output, "notes").unwrap(), "notes-value");
-            assert_eq!(resolve_component(&output, "note").unwrap(), "notes-value");
             assert_eq!(
-                resolve_component(&output, "ssh_public_key").unwrap(),
+                resolve_component(&output, "notes").context("unwrap")?,
+                "notes-value"
+            );
+            assert_eq!(
+                resolve_component(&output, "note").context("unwrap")?,
+                "notes-value"
+            );
+            assert_eq!(
+                resolve_component(&output, "ssh_public_key").context("unwrap")?,
                 "ssh-ed25519 AAAA"
             );
             assert_eq!(
-                resolve_component(&output, "public_key").unwrap(),
+                resolve_component(&output, "public_key").context("unwrap")?,
                 "ssh-ed25519 AAAA"
             );
             assert_eq!(
-                resolve_component(&output, "publickey").unwrap(),
+                resolve_component(&output, "publickey").context("unwrap")?,
                 "ssh-ed25519 AAAA"
             );
             assert_eq!(
-                resolve_component(&output, "ssh_private_key").unwrap(),
+                resolve_component(&output, "ssh_private_key").context("unwrap")?,
                 "private-key-data"
             );
             assert_eq!(
-                resolve_component(&output, "private_key").unwrap(),
+                resolve_component(&output, "private_key").context("unwrap")?,
                 "private-key-data"
             );
             assert_eq!(
-                resolve_component(&output, "privatekey").unwrap(),
+                resolve_component(&output, "privatekey").context("unwrap")?,
                 "private-key-data"
             );
             assert_eq!(
-                resolve_component(&output, "ssh_fingerprint").unwrap(),
+                resolve_component(&output, "ssh_fingerprint").context("unwrap")?,
                 "SHA256:abc123"
             );
             assert_eq!(
-                resolve_component(&output, "fingerprint").unwrap(),
+                resolve_component(&output, "fingerprint").context("unwrap")?,
                 "SHA256:abc123"
             );
+
+            Ok(())
         }
     }
 
@@ -3126,88 +3200,106 @@ mod tests {
 
         type Aes256CbcEnc = Encryptor<aes::Aes256>;
 
-        fn make_profile(orgs: Vec<Organization>) -> Profile {
-            Profile {
-                id: UserId::new("user-1".to_string()).unwrap(),
+        fn make_profile(orgs: Vec<Organization>) -> anyhow::Result<Profile> {
+            Ok(Profile {
+                id: UserId::new("user-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 email: "user@example.com".to_string(),
                 name: Some("Test User".to_string()),
                 key: None,
                 private_key: None,
                 organizations: orgs,
-            }
+            })
         }
 
-        fn encrypt_for_test(plaintext: &str, keys: &CryptoKeys) -> String {
+        fn encrypt_for_test(plaintext: &str, keys: &CryptoKeys) -> anyhow::Result<String> {
             let iv: Vec<u8> = (64u8..80).collect();
             let mut buf = plaintext.as_bytes().to_vec();
             let msg_len = buf.len();
             buf.resize(msg_len + 16, 0);
 
-            let ciphertext = Aes256CbcEnc::new_from_slices(keys.enc_key_bytes(), &iv)
-                .unwrap()
-                .encrypt_padded::<Pkcs7>(&mut buf, msg_len)
-                .unwrap()
-                .to_vec();
+            let ciphertext = anyhow::Context::context(
+                anyhow::Context::context(
+                    Aes256CbcEnc::new_from_slices(keys.enc_key_bytes(), &iv),
+                    "unwrap",
+                )?
+                .encrypt_padded::<Pkcs7>(&mut buf, msg_len),
+                "unwrap",
+            )?
+            .to_vec();
 
-            let mut hmac = Hmac::<Sha256>::new_from_slice(keys.mac_key_bytes()).unwrap();
+            let mut hmac = anyhow::Context::context(
+                Hmac::<Sha256>::new_from_slice(keys.mac_key_bytes()),
+                "unwrap",
+            )?;
             hmac.update(&iv);
             hmac.update(&ciphertext);
             let mac = hmac.finalize().into_bytes();
 
-            format!(
+            Ok(format!(
                 "2.{}|{}|{}",
                 BASE64.encode(&iv),
                 BASE64.encode(&ciphertext),
                 BASE64.encode(mac)
-            )
+            ))
         }
 
         #[test]
-        fn test_resolve_org_id_matches_exact_id() {
+        fn test_resolve_org_id_matches_exact_id() -> anyhow::Result<()> {
             let profile = make_profile(vec![Organization {
-                id: OrgId::new("org-123".to_string()).unwrap(),
+                id: OrgId::new("org-123".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 name: Some("Engineering".to_string()),
                 key: None,
-            }]);
+            }])?;
 
-            let org_id = resolve_org_id(&profile, "org-123").unwrap();
+            let org_id = anyhow::Context::context(resolve_org_id(&profile, "org-123"), "unwrap")?;
             assert_eq!(org_id.as_str(), "org-123");
+            Ok(())
         }
 
         #[test]
-        fn test_resolve_org_id_matches_name_case_insensitively() {
+        fn test_resolve_org_id_matches_name_case_insensitively() -> anyhow::Result<()> {
             let profile = make_profile(vec![Organization {
-                id: OrgId::new("org-123".to_string()).unwrap(),
+                id: OrgId::new("org-123".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 name: Some("Engineering".to_string()),
                 key: None,
-            }]);
+            }])?;
 
-            let org_id = resolve_org_id(&profile, "engineering").unwrap();
+            let org_id =
+                anyhow::Context::context(resolve_org_id(&profile, "engineering"), "unwrap")?;
             assert_eq!(org_id.as_str(), "org-123");
+            Ok(())
         }
 
         #[test]
-        fn test_resolve_org_id_errors_when_missing() {
+        fn test_resolve_org_id_errors_when_missing() -> anyhow::Result<()> {
             let profile = make_profile(vec![Organization {
-                id: OrgId::new("org-123".to_string()).unwrap(),
+                id: OrgId::new("org-123".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 name: Some("Engineering".to_string()),
                 key: None,
-            }]);
+            }])?;
 
-            let err = resolve_org_id(&profile, "sales").unwrap_err();
+            let err = anyhow::Context::context(
+                resolve_org_id(&profile, "sales").err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("Organization 'sales' not found"));
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_matches_filters_allows_no_filters() {
+        fn test_cipher_matches_filters_allows_no_filters() -> anyhow::Result<()> {
             let cipher = Cipher {
-                id: CipherId::new("cipher-1".to_string()).unwrap(),
-                organization_id: Some(OrgId::new("org-1".to_string()).unwrap()),
+                id: CipherId::new("cipher-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                organization_id: Some(
+                    OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                ),
                 deleted_date: None,
                 name: None,
                 notes: None,
                 folder_id: None,
-                collection_ids: vec![CollectionId::new("col-1".to_string()).unwrap()],
+                collection_ids: vec![
+                    CollectionId::new("col-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                ],
                 fields: None,
                 data: None,
                 cipher_data: Some(CipherData::Login(LoginData {
@@ -3219,20 +3311,23 @@ mod tests {
             };
 
             assert!(cipher_matches_filters(&cipher, None, None, None));
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_matches_filters_checks_org_and_collection() {
+        fn test_cipher_matches_filters_checks_org_and_collection() -> anyhow::Result<()> {
             let cipher = Cipher {
-                id: CipherId::new("cipher-1".to_string()).unwrap(),
-                organization_id: Some(OrgId::new("org-1".to_string()).unwrap()),
+                id: CipherId::new("cipher-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                organization_id: Some(
+                    OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                ),
                 deleted_date: None,
                 name: None,
                 notes: None,
                 folder_id: None,
                 collection_ids: vec![
-                    CollectionId::new("col-1".to_string()).unwrap(),
-                    CollectionId::new("col-2".to_string()).unwrap(),
+                    CollectionId::new("col-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                    CollectionId::new("col-2".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 ],
                 fields: None,
                 data: None,
@@ -3262,17 +3357,20 @@ mod tests {
                 Some("col-9"),
                 None
             ));
+            Ok(())
         }
 
         #[test]
-        fn test_cipher_matches_filters_rejects_nonmatching_folder() {
+        fn test_cipher_matches_filters_rejects_nonmatching_folder() -> anyhow::Result<()> {
             let cipher = Cipher {
-                id: CipherId::new("cipher-1".to_string()).unwrap(),
+                id: CipherId::new("cipher-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: None,
                 notes: None,
-                folder_id: Some(FolderId::new("folder-1".to_string()).unwrap()),
+                folder_id: Some(
+                    FolderId::new("folder-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                ),
                 collection_ids: Vec::new(),
                 fields: None,
                 data: None,
@@ -3296,90 +3394,121 @@ mod tests {
                 None,
                 Some("folder-2")
             ));
+            Ok(())
         }
 
         #[test]
-        fn test_resolve_collection_id_matches_exact_id() {
+        fn test_resolve_collection_id_matches_exact_id() -> anyhow::Result<()> {
             let collection = Collection {
-                id: CollectionId::new("col-1".to_string()).unwrap(),
+                id: CollectionId::new("col-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 name: "ignored".to_string(),
-                organization_id: OrgId::new("org-1".to_string()).unwrap(),
+                organization_id: OrgId::new("org-1".to_string())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
             };
 
             let config = Config::default();
-            let collection_id =
-                resolve_collection_id(&[collection], "col-1", None, &config).unwrap();
+            let collection_id = anyhow::Context::context(
+                resolve_collection_id(&[collection], "col-1", None, &config),
+                "unwrap",
+            )?;
             assert_eq!(collection_id, "col-1");
+            Ok(())
         }
 
         #[test]
-        fn test_resolve_collection_id_matches_decrypted_name_with_org_scope() {
+        fn test_resolve_collection_id_matches_decrypted_name_with_org_scope() -> anyhow::Result<()>
+        {
             let org_keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
             let mut config = Config::default();
-            config
-                .org_crypto_keys
-                .insert(OrgId::new("org-1".to_string()).unwrap(), org_keys.clone());
+            config.org_crypto_keys.insert(
+                OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                org_keys.clone(),
+            );
 
             let collections = vec![
                 Collection {
-                    id: CollectionId::new("col-ignored".to_string()).unwrap(),
-                    name: encrypt_for_test("Shared", &org_keys),
-                    organization_id: OrgId::new("org-2".to_string()).unwrap(),
+                    id: CollectionId::new("col-ignored".to_string())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
+                    name: encrypt_for_test("Shared", &org_keys)?,
+                    organization_id: OrgId::new("org-2".to_string())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
                 },
                 Collection {
-                    id: CollectionId::new("col-1".to_string()).unwrap(),
-                    name: encrypt_for_test("Shared", &org_keys),
-                    organization_id: OrgId::new("org-1".to_string()).unwrap(),
+                    id: CollectionId::new("col-1".to_string())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
+                    name: encrypt_for_test("Shared", &org_keys)?,
+                    organization_id: OrgId::new("org-1".to_string())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
                 },
             ];
 
-            let collection_id =
-                resolve_collection_id(&collections, "shared", Some("org-1"), &config).unwrap();
+            let collection_id = anyhow::Context::context(
+                resolve_collection_id(&collections, "shared", Some("org-1"), &config),
+                "unwrap",
+            )?;
             assert_eq!(collection_id, "col-1");
+            Ok(())
         }
 
         #[test]
-        fn test_resolve_collection_id_rejects_ambiguous_decrypted_name_without_org_scope() {
+        fn test_resolve_collection_id_rejects_ambiguous_decrypted_name_without_org_scope()
+        -> anyhow::Result<()> {
             let org_1_keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
             let org_2_keys = CryptoKeys::from_key_bytes([3u8; 32], [4u8; 32]);
             let mut config = Config::default();
-            config
-                .org_crypto_keys
-                .insert(OrgId::new("org-1".to_string()).unwrap(), org_1_keys.clone());
-            config
-                .org_crypto_keys
-                .insert(OrgId::new("org-2".to_string()).unwrap(), org_2_keys.clone());
+            config.org_crypto_keys.insert(
+                OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                org_1_keys.clone(),
+            );
+            config.org_crypto_keys.insert(
+                OrgId::new("org-2".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                org_2_keys.clone(),
+            );
 
             let collections = vec![
                 Collection {
-                    id: CollectionId::new("col-1".to_string()).unwrap(),
-                    name: encrypt_for_test("Shared", &org_1_keys),
-                    organization_id: OrgId::new("org-1".to_string()).unwrap(),
+                    id: CollectionId::new("col-1".to_string())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
+                    name: encrypt_for_test("Shared", &org_1_keys)?,
+                    organization_id: OrgId::new("org-1".to_string())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
                 },
                 Collection {
-                    id: CollectionId::new("col-2".to_string()).unwrap(),
-                    name: encrypt_for_test("shared", &org_2_keys),
-                    organization_id: OrgId::new("org-2".to_string()).unwrap(),
+                    id: CollectionId::new("col-2".to_string())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
+                    name: encrypt_for_test("shared", &org_2_keys)?,
+                    organization_id: OrgId::new("org-2".to_string())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
                 },
             ];
 
-            let err = resolve_collection_id(&collections, "shared", None, &config).unwrap_err();
+            let err = anyhow::Context::context(
+                resolve_collection_id(&collections, "shared", None, &config).err(),
+                "expected error",
+            )?;
             let message = err.to_string();
             assert!(message.contains("Collection 'shared' is ambiguous"));
             assert!(message.contains("Use a collection id or --org to disambiguate"));
+            Ok(())
         }
 
         #[test]
-        fn test_resolve_collection_id_errors_without_matching_decrypted_name() {
+        fn test_resolve_collection_id_errors_without_matching_decrypted_name() -> anyhow::Result<()>
+        {
             let config = Config::default();
             let collections = vec![Collection {
-                id: CollectionId::new("col-1".to_string()).unwrap(),
+                id: CollectionId::new("col-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 name: "2.unreadable".to_string(),
-                organization_id: OrgId::new("org-1".to_string()).unwrap(),
+                organization_id: OrgId::new("org-1".to_string())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
             }];
 
-            let err = resolve_collection_id(&collections, "missing", None, &config).unwrap_err();
+            let err = anyhow::Context::context(
+                resolve_collection_id(&collections, "missing", None, &config).err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("Collection 'missing' not found"));
+            Ok(())
         }
     }
 
@@ -3391,9 +3520,9 @@ mod tests {
             LoginData, SecureNoteData, SshKeyData, UriData,
         };
 
-        fn create_test_cipher(id: &str, cipher_type: CipherType) -> Cipher {
-            Cipher {
-                id: CipherId::new(id.to_string()).unwrap(),
+        fn create_test_cipher(id: &str, cipher_type: CipherType) -> anyhow::Result<Cipher> {
+            Ok(Cipher {
+                id: CipherId::new(id.to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: None,
@@ -3435,14 +3564,17 @@ mod tests {
                         fingerprint: None,
                     }),
                 }),
-            }
+            })
         }
 
         fn test_crypto_keys() -> CryptoKeys {
             CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32])
         }
 
-        fn encrypt_for_decrypt_cipher_test(value: &str, crypto_keys: &CryptoKeys) -> String {
+        fn encrypt_for_decrypt_cipher_test(
+            value: &str,
+            crypto_keys: &CryptoKeys,
+        ) -> anyhow::Result<String> {
             crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 value.as_bytes(),
                 crypto_keys.enc_key_bytes(),
@@ -3454,16 +3586,16 @@ mod tests {
             id: &str,
             cipher_type: CipherType,
             keys: &CryptoKeys,
-        ) -> Cipher {
-            let mut cipher = create_test_cipher(id, cipher_type);
-            cipher.name = Some(encrypt_for_decrypt_cipher_test("Test Item", keys));
-            cipher
+        ) -> anyhow::Result<Cipher> {
+            let mut cipher = create_test_cipher(id, cipher_type)?;
+            cipher.name = Some(encrypt_for_decrypt_cipher_test("Test Item", keys)?);
+            Ok(cipher)
         }
 
         #[test]
-        fn test_list_env_name_profile_skips_secret_value_decryption() {
+        fn test_list_env_name_profile_skips_secret_value_decryption() -> anyhow::Result<()> {
             let keys = test_crypto_keys();
-            let mut cipher = create_named_test_cipher("test-123", CipherType::Login, &keys);
+            let mut cipher = create_named_test_cipher("test-123", CipherType::Login, &keys)?;
             cipher.cipher_data = Some(CipherData::Login(LoginData {
                 username: Some("not-encrypted".to_string()),
                 password: Some("also-not-encrypted".to_string()),
@@ -3474,83 +3606,91 @@ mod tests {
                 }]),
             }));
 
-            let output = decrypt_cipher_with_profile(
-                &cipher,
-                &keys,
-                CipherDecryptionProfile::list_env_names(),
-            )
-            .expect("list env-name profile should not decrypt present secret values");
+            let output = anyhow::Context::context(
+                decrypt_cipher_with_profile(
+                    &cipher,
+                    &keys,
+                    CipherDecryptionProfile::list_env_names(),
+                ),
+                "list env-name profile should not decrypt present secret values",
+            )?;
 
             assert_eq!(output.name, "Test Item");
             assert_eq!(output.username.as_deref(), Some(""));
             assert_eq!(output.password.as_deref(), Some(""));
             assert_eq!(output.uri.as_deref(), Some(""));
+            Ok(())
         }
 
         #[test]
-        fn test_run_env_profile_decrypts_first_uri() {
+        fn test_run_env_profile_decrypts_first_uri() -> anyhow::Result<()> {
             // Regression: run/run-uri inject the login item's first URI as
             // {NAME}_URI, so run_env must decrypt (and keep only) the first URI.
             let keys = test_crypto_keys();
-            let mut cipher = create_named_test_cipher("test-123", CipherType::Login, &keys);
+            let mut cipher = create_named_test_cipher("test-123", CipherType::Login, &keys)?;
             cipher.cipher_data = Some(CipherData::Login(LoginData {
-                username: Some(encrypt_for_decrypt_cipher_test("alice", &keys)),
-                password: Some(encrypt_for_decrypt_cipher_test("secret", &keys)),
+                username: Some(encrypt_for_decrypt_cipher_test("alice", &keys)?),
+                password: Some(encrypt_for_decrypt_cipher_test("secret", &keys)?),
                 totp: None,
                 uris: Some(vec![
                     UriData {
                         uri: Some(encrypt_for_decrypt_cipher_test(
                             "https://first.example.com",
                             &keys,
-                        )),
+                        )?),
                         r#match: None,
                     },
                     UriData {
                         uri: Some(encrypt_for_decrypt_cipher_test(
                             "https://second.example.com",
                             &keys,
-                        )),
+                        )?),
                         r#match: None,
                     },
                 ]),
             }));
 
-            let output =
-                decrypt_cipher_with_profile(&cipher, &keys, CipherDecryptionProfile::run_env())
-                    .expect("run env profile should decrypt the URI");
+            let output = anyhow::Context::context(
+                decrypt_cipher_with_profile(&cipher, &keys, CipherDecryptionProfile::run_env()),
+                "run env profile should decrypt the URI",
+            )?;
 
             assert_eq!(output.username.as_deref(), Some("alice"));
             assert_eq!(output.password.as_deref(), Some("secret"));
             assert_eq!(output.uri.as_deref(), Some("https://first.example.com"));
+            Ok(())
         }
 
         #[test]
-        fn test_interpolation_profile_decrypts_only_requested_component() {
+        fn test_interpolation_profile_decrypts_only_requested_component() -> anyhow::Result<()> {
             let keys = test_crypto_keys();
-            let mut cipher = create_named_test_cipher("test-123", CipherType::Login, &keys);
+            let mut cipher = create_named_test_cipher("test-123", CipherType::Login, &keys)?;
             cipher.cipher_data = Some(CipherData::Login(LoginData {
                 username: Some("not-encrypted".to_string()),
-                password: Some(encrypt_for_decrypt_cipher_test("secret", &keys)),
+                password: Some(encrypt_for_decrypt_cipher_test("secret", &keys)?),
                 totp: None,
                 uris: None,
             }));
 
-            let output = decrypt_cipher_with_profile(
-                &cipher,
-                &keys,
-                CipherDecryptionProfile::interpolation("password"),
-            )
-            .expect("password interpolation should not decrypt username");
+            let output = anyhow::Context::context(
+                decrypt_cipher_with_profile(
+                    &cipher,
+                    &keys,
+                    CipherDecryptionProfile::interpolation("password"),
+                ),
+                "password interpolation should not decrypt username",
+            )?;
 
             assert_eq!(output.username, None);
             assert_eq!(output.password.as_deref(), Some("secret"));
+            Ok(())
         }
 
         #[test]
-        fn test_interpolation_profile_includes_notes_uri_and_ssh_fields() {
+        fn test_interpolation_profile_includes_notes_uri_and_ssh_fields() -> anyhow::Result<()> {
             let keys = test_crypto_keys();
-            let mut login = create_named_test_cipher("login-components", CipherType::Login, &keys);
-            login.notes = Some(encrypt_for_decrypt_cipher_test("secret notes", &keys));
+            let mut login = create_named_test_cipher("login-components", CipherType::Login, &keys)?;
+            login.notes = Some(encrypt_for_decrypt_cipher_test("secret notes", &keys)?);
             login.cipher_data = Some(CipherData::Login(LoginData {
                 username: None,
                 password: None,
@@ -3559,78 +3699,96 @@ mod tests {
                     uri: Some(encrypt_for_decrypt_cipher_test(
                         "https://components.example.com",
                         &keys,
-                    )),
+                    )?),
                     r#match: None,
                 }]),
             }));
 
-            let uri_output = decrypt_cipher_with_profile(
-                &login,
-                &keys,
-                CipherDecryptionProfile::interpolation("uri"),
-            )
-            .unwrap();
+            let uri_output = anyhow::Context::context(
+                decrypt_cipher_with_profile(
+                    &login,
+                    &keys,
+                    CipherDecryptionProfile::interpolation("uri"),
+                ),
+                "unwrap",
+            )?;
             assert_eq!(
                 uri_output.uri.as_deref(),
                 Some("https://components.example.com")
             );
 
             for component in ["notes", "note"] {
-                let notes_output = decrypt_cipher_with_profile(
-                    &login,
-                    &keys,
-                    CipherDecryptionProfile::interpolation(component),
-                )
-                .unwrap();
+                let notes_output = anyhow::Context::context(
+                    decrypt_cipher_with_profile(
+                        &login,
+                        &keys,
+                        CipherDecryptionProfile::interpolation(component),
+                    ),
+                    "unwrap",
+                )?;
                 assert_eq!(notes_output.notes.as_deref(), Some("secret notes"));
             }
 
-            let mut ssh = create_named_test_cipher("ssh-components", CipherType::SshKey, &keys);
+            let mut ssh = create_named_test_cipher("ssh-components", CipherType::SshKey, &keys)?;
             ssh.cipher_data = Some(CipherData::SshKey(SshKeyData {
-                public_key: Some(encrypt_for_decrypt_cipher_test("ssh-ed25519 AAAA", &keys)),
-                private_key: Some(encrypt_for_decrypt_cipher_test("private-key-data", &keys)),
-                fingerprint: Some(encrypt_for_decrypt_cipher_test("SHA256:abc123", &keys)),
+                public_key: Some(encrypt_for_decrypt_cipher_test("ssh-ed25519 AAAA", &keys)?),
+                private_key: Some(encrypt_for_decrypt_cipher_test("private-key-data", &keys)?),
+                fingerprint: Some(encrypt_for_decrypt_cipher_test("SHA256:abc123", &keys)?),
             }));
 
             for component in ["ssh_public_key", "public_key", "publickey"] {
-                let output = decrypt_cipher_with_profile(
-                    &ssh,
-                    &keys,
-                    CipherDecryptionProfile::interpolation(component),
-                )
-                .unwrap();
+                let output = anyhow::Context::context(
+                    decrypt_cipher_with_profile(
+                        &ssh,
+                        &keys,
+                        CipherDecryptionProfile::interpolation(component),
+                    ),
+                    "unwrap",
+                )?;
                 assert_eq!(output.ssh_public_key.as_deref(), Some("ssh-ed25519 AAAA"));
             }
 
             for component in ["ssh_private_key", "private_key", "privatekey"] {
-                let output = decrypt_cipher_with_profile(
-                    &ssh,
-                    &keys,
-                    CipherDecryptionProfile::interpolation(component),
-                )
-                .unwrap();
+                let output = anyhow::Context::context(
+                    decrypt_cipher_with_profile(
+                        &ssh,
+                        &keys,
+                        CipherDecryptionProfile::interpolation(component),
+                    ),
+                    "unwrap",
+                )?;
                 assert_eq!(output.ssh_private_key.as_deref(), Some("private-key-data"));
             }
 
             for component in ["ssh_fingerprint", "fingerprint"] {
-                let output = decrypt_cipher_with_profile(
-                    &ssh,
-                    &keys,
-                    CipherDecryptionProfile::interpolation(component),
-                )
-                .unwrap();
+                let output = anyhow::Context::context(
+                    decrypt_cipher_with_profile(
+                        &ssh,
+                        &keys,
+                        CipherDecryptionProfile::interpolation(component),
+                    ),
+                    "unwrap",
+                )?;
                 assert_eq!(output.ssh_fingerprint.as_deref(), Some("SHA256:abc123"));
             }
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_cipher_no_name_fails() {
-            let cipher = create_test_cipher("test-123", CipherType::Login);
+        fn test_decrypt_cipher_no_name_fails() -> anyhow::Result<()> {
+            let cipher = create_test_cipher("test-123", CipherType::Login)?;
             let keys = CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]);
 
             let result = decrypt_cipher(&cipher, &keys);
             assert!(result.is_err());
-            assert!(result.unwrap_err().to_string().contains("no name"));
+            assert!(
+                result
+                    .err()
+                    .context("expected error")?
+                    .to_string()
+                    .contains("no name")
+            );
+            Ok(())
         }
 
         #[test]
@@ -3643,83 +3801,94 @@ mod tests {
         }
 
         #[test]
-        fn test_decrypt_cipher_errors_on_invalid_custom_field_name() {
+        fn test_decrypt_cipher_errors_on_invalid_custom_field_name() -> anyhow::Result<()> {
             let keys = test_crypto_keys();
-            let mut cipher = create_named_test_cipher("cipher-1", CipherType::Login, &keys);
+            let mut cipher = create_named_test_cipher("cipher-1", CipherType::Login, &keys)?;
             cipher.fields = Some(vec![FieldData {
                 name: Some("not encrypted".to_string()),
-                value: Some(encrypt_for_decrypt_cipher_test("secret", &keys)),
+                value: Some(encrypt_for_decrypt_cipher_test("secret", &keys)?),
                 r#type: FieldType::Hidden,
             }]);
 
-            let err = decrypt_cipher(&cipher, &keys).unwrap_err();
+            let err =
+                anyhow::Context::context(decrypt_cipher(&cipher, &keys).err(), "expected error")?;
             let message = format!("{err:#}");
             assert!(message.contains("failed to decrypt custom field name at index 0"));
             assert!(message.contains("cipher-1"));
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_cipher_errors_on_invalid_custom_field_value() {
+        fn test_decrypt_cipher_errors_on_invalid_custom_field_value() -> anyhow::Result<()> {
             let keys = test_crypto_keys();
-            let mut cipher = create_named_test_cipher("cipher-1", CipherType::Login, &keys);
+            let mut cipher = create_named_test_cipher("cipher-1", CipherType::Login, &keys)?;
             cipher.fields = Some(vec![FieldData {
-                name: Some(encrypt_for_decrypt_cipher_test("api token", &keys)),
+                name: Some(encrypt_for_decrypt_cipher_test("api token", &keys)?),
                 value: Some("not encrypted".to_string()),
                 r#type: FieldType::Hidden,
             }]);
 
-            let err = decrypt_cipher(&cipher, &keys).unwrap_err();
+            let err =
+                anyhow::Context::context(decrypt_cipher(&cipher, &keys).err(), "expected error")?;
             let message = format!("{err:#}");
             assert!(message.contains("failed to decrypt custom field 'api token' value"));
             assert!(message.contains("cipher-1"));
+
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_cipher_errors_on_invalid_ssh_public_key() {
+        fn test_decrypt_cipher_errors_on_invalid_ssh_public_key() -> anyhow::Result<()> {
             let keys = test_crypto_keys();
-            let mut cipher = create_named_test_cipher("cipher-ssh", CipherType::SshKey, &keys);
+            let mut cipher = create_named_test_cipher("cipher-ssh", CipherType::SshKey, &keys)?;
             cipher.cipher_data = Some(CipherData::SshKey(SshKeyData {
                 public_key: Some("not encrypted".to_string()),
-                private_key: Some(encrypt_for_decrypt_cipher_test("private", &keys)),
-                fingerprint: Some(encrypt_for_decrypt_cipher_test("fingerprint", &keys)),
+                private_key: Some(encrypt_for_decrypt_cipher_test("private", &keys)?),
+                fingerprint: Some(encrypt_for_decrypt_cipher_test("fingerprint", &keys)?),
             }));
 
-            let err = decrypt_cipher(&cipher, &keys).unwrap_err();
+            let err =
+                anyhow::Context::context(decrypt_cipher(&cipher, &keys).err(), "expected error")?;
             let message = format!("{err:#}");
             assert!(message.contains("failed to decrypt SSH public key"));
             assert!(message.contains("cipher-ssh"));
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_cipher_errors_on_invalid_ssh_private_key() {
+        fn test_decrypt_cipher_errors_on_invalid_ssh_private_key() -> anyhow::Result<()> {
             let keys = test_crypto_keys();
-            let mut cipher = create_named_test_cipher("cipher-ssh", CipherType::SshKey, &keys);
+            let mut cipher = create_named_test_cipher("cipher-ssh", CipherType::SshKey, &keys)?;
             cipher.cipher_data = Some(CipherData::SshKey(SshKeyData {
-                public_key: Some(encrypt_for_decrypt_cipher_test("public", &keys)),
+                public_key: Some(encrypt_for_decrypt_cipher_test("public", &keys)?),
                 private_key: Some("not encrypted".to_string()),
-                fingerprint: Some(encrypt_for_decrypt_cipher_test("fingerprint", &keys)),
+                fingerprint: Some(encrypt_for_decrypt_cipher_test("fingerprint", &keys)?),
             }));
 
-            let err = decrypt_cipher(&cipher, &keys).unwrap_err();
+            let err =
+                anyhow::Context::context(decrypt_cipher(&cipher, &keys).err(), "expected error")?;
             let message = format!("{err:#}");
             assert!(message.contains("failed to decrypt SSH private key"));
             assert!(message.contains("cipher-ssh"));
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_cipher_errors_on_invalid_ssh_fingerprint() {
+        fn test_decrypt_cipher_errors_on_invalid_ssh_fingerprint() -> anyhow::Result<()> {
             let keys = test_crypto_keys();
-            let mut cipher = create_named_test_cipher("cipher-ssh", CipherType::SshKey, &keys);
+            let mut cipher = create_named_test_cipher("cipher-ssh", CipherType::SshKey, &keys)?;
             cipher.cipher_data = Some(CipherData::SshKey(SshKeyData {
-                public_key: Some(encrypt_for_decrypt_cipher_test("public", &keys)),
-                private_key: Some(encrypt_for_decrypt_cipher_test("private", &keys)),
+                public_key: Some(encrypt_for_decrypt_cipher_test("public", &keys)?),
+                private_key: Some(encrypt_for_decrypt_cipher_test("private", &keys)?),
                 fingerprint: Some("not encrypted".to_string()),
             }));
 
-            let err = decrypt_cipher(&cipher, &keys).unwrap_err();
+            let err =
+                anyhow::Context::context(decrypt_cipher(&cipher, &keys).err(), "expected error")?;
             let message = format!("{err:#}");
             assert!(message.contains("failed to decrypt SSH fingerprint"));
             assert!(message.contains("cipher-ssh"));
+            Ok(())
         }
     }
 
@@ -3739,12 +3908,19 @@ mod tests {
         }
 
         #[test]
-        fn test_ensure_unlocked_without_keys() {
+        fn test_ensure_unlocked_without_keys() -> anyhow::Result<()> {
             let config = Config::default();
 
             let result = ensure_unlocked(&config);
             assert!(result.is_err());
-            assert!(result.unwrap_err().to_string().contains("locked"));
+            assert!(
+                result
+                    .err()
+                    .context("expected error")?
+                    .to_string()
+                    .contains("locked")
+            );
+            Ok(())
         }
     }
 
@@ -3757,10 +3933,13 @@ mod tests {
         }
 
         impl MockKeyring {
-            fn install() -> Self {
+            fn install() -> anyhow::Result<Self> {
                 let previous = keyring_core::unset_default_store();
-                keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
-                Self { previous }
+                keyring_core::set_default_store(anyhow::Context::context(
+                    keyring_core::mock::Store::new(),
+                    "unwrap",
+                )?);
+                Ok(Self { previous })
             }
         }
 
@@ -3778,36 +3957,40 @@ mod tests {
             Config::scoped_config_dir_override_for_thread(temp_dir.path().join("vaultwarden-cli"))
         }
 
-        fn mock_entry(user: &str) -> keyring_core::Entry {
-            keyring_core::Entry::new("vaultwarden-cli", user)
-                .expect("mock keyring entry should be created")
+        fn mock_entry(user: &str) -> anyhow::Result<keyring_core::Entry> {
+            anyhow::Context::context(
+                keyring_core::Entry::new("vaultwarden-cli", user),
+                "mock keyring entry should be created",
+            )
         }
 
-        fn fail_next_keyring_call(entry: &keyring_core::Entry) {
-            let mock = entry
-                .as_any()
-                .downcast_ref::<keyring_core::mock::Cred>()
-                .expect("entry should come from mock keyring");
+        fn fail_next_keyring_call(entry: &keyring_core::Entry) -> anyhow::Result<()> {
+            let mock = anyhow::Context::context(
+                entry.as_any().downcast_ref::<keyring_core::mock::Cred>(),
+                "entry should come from mock keyring",
+            )?;
             mock.set_error(keyring_core::Error::Invalid(
                 "delete".to_string(),
                 "simulated failure".to_string(),
             ));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_status_when_not_logged_in() {
+        async fn test_status_when_not_logged_in() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let result = status();
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_status_when_logged_in_locked() {
+        async fn test_status_when_logged_in_locked() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let config = Config {
@@ -3818,16 +4001,17 @@ mod tests {
                 token_expiry: Some(i64::MAX),
                 ..Default::default()
             };
-            config.save().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
 
             let result = status();
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_status_when_logged_in_unlocked() {
+        async fn test_status_when_logged_in_unlocked() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mut config = Config {
@@ -3839,17 +4023,18 @@ mod tests {
                 ..Default::default()
             };
             config.crypto_keys = Some(CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]));
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = status();
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_status_token_expired() {
+        async fn test_status_token_expired() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let config = Config {
@@ -3858,16 +4043,17 @@ mod tests {
                 token_expiry: Some(0),
                 ..Default::default()
             };
-            config.save().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
 
             let result = status();
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_lock_deletes_saved_keys() {
+        async fn test_lock_deletes_saved_keys() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mut config = Config {
@@ -3876,55 +4062,62 @@ mod tests {
                 ..Default::default()
             };
             config.crypto_keys = Some(CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]));
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
-            assert!(Config::keys_path().unwrap().exists());
+            assert!(Config::keys_path().context("unwrap")?.exists());
 
             let result = lock();
             assert!(result.is_ok());
-            assert!(!Config::keys_path().unwrap().exists());
-            assert!(Config::config_path().unwrap().exists());
+            assert!(!Config::keys_path().context("unwrap")?.exists());
+            assert!(Config::config_path().context("unwrap")?.exists());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_lock_reports_keyring_delete_failure() {
+        async fn test_lock_reports_keyring_delete_failure() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
-            let entry = mock_entry("client-lock-fail:keys");
-            entry.set_password("saved keys").unwrap();
-            fail_next_keyring_call(&entry);
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
+            let entry = mock_entry("client-lock-fail:keys")?;
+            anyhow::Context::context(entry.set_password("saved keys"), "unwrap")?;
+            fail_next_keyring_call(&entry)?;
 
             let config = Config {
                 client_id: Some("client-lock-fail".to_string()),
                 ..Default::default()
             };
 
-            let err =
-                lock_loaded_config(&config).expect_err("lock should report keyring delete failure");
+            let err = anyhow::Context::context(
+                lock_loaded_config(&config).err(),
+                "lock should report keyring delete failure",
+            )?;
 
             assert!(
                 err.to_string()
                     .contains("Failed to delete saved vault keys from system keyring"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_logout_when_not_logged_in() {
+        async fn test_logout_when_not_logged_in() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let result = logout();
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_logout_keeps_config_when_only_server_is_set() {
+        async fn test_logout_keeps_config_when_only_server_is_set() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let config = Config {
@@ -3932,21 +4125,24 @@ mod tests {
                 access_token: None,
                 ..Default::default()
             };
-            config.save().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
 
-            let session = logout().unwrap();
+            let session = anyhow::Context::context(logout(), "unwrap")?;
             assert_eq!(
                 session.config.server,
                 Some("https://vault.example.com".to_string())
             );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_logout_clears_config_and_keys() {
+        async fn test_logout_clears_config_and_keys() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mut config = Config {
@@ -3960,17 +4156,18 @@ mod tests {
                 encrypted_private_key: Some("priv-key".to_string()),
                 ..Default::default()
             };
-            config
-                .org_keys
-                .insert(OrgId::new("org-1".to_string()).unwrap(), "key".to_string());
+            config.org_keys.insert(
+                OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                "key".to_string(),
+            );
             config.crypto_keys = Some(CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]));
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
-            let result = logout_loaded_config(Config::load().unwrap());
+            let result = logout_loaded_config(anyhow::Context::context(Config::load(), "unwrap")?);
             assert!(result.is_ok());
 
-            let loaded = Config::load().unwrap();
+            let loaded = anyhow::Context::context(Config::load(), "unwrap")?;
             assert!(loaded.server.is_none());
             assert!(loaded.client_id.is_none());
             assert!(loaded.email.is_none());
@@ -3982,17 +4179,20 @@ mod tests {
             assert!(loaded.encrypted_private_key.is_none());
             assert!(loaded.org_keys.is_empty());
             assert!(loaded.org_crypto_keys.is_empty());
-            assert!(!Config::keys_path().unwrap().exists());
+            assert!(!Config::keys_path().context("unwrap")?.exists());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_logout_reports_client_secret_delete_failure() {
+        async fn test_logout_reports_client_secret_delete_failure() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let _keyring_guard = crate::KEYRING_TEST_LOCK.lock().unwrap();
-            let _mock_keyring = MockKeyring::install();
-            let entry = mock_entry("client-logout-fail");
-            entry.set_password("client secret").unwrap();
-            fail_next_keyring_call(&entry);
+            let _keyring_guard = crate::KEYRING_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _mock_keyring = MockKeyring::install()?;
+            let entry = mock_entry("client-logout-fail")?;
+            anyhow::Context::context(entry.set_password("client secret"), "unwrap")?;
+            fail_next_keyring_call(&entry)?;
 
             let config = Config {
                 server: Some("https://vault.example.com".to_string()),
@@ -4001,14 +4201,17 @@ mod tests {
                 ..Default::default()
             };
 
-            let err = logout_loaded_config(config)
-                .expect_err("logout should report client secret delete failure");
+            let err = anyhow::Context::context(
+                logout_loaded_config(config).err(),
+                "logout should report client secret delete failure",
+            )?;
 
             assert!(
                 err.to_string()
                     .contains("Failed to delete client secret from system keyring"),
                 "unexpected error: {err:#}"
             );
+            Ok(())
         }
     }
 
@@ -4056,9 +4259,9 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn test_login_success_with_provided_credentials() {
+        async fn test_login_success_with_provided_credentials() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -4092,7 +4295,7 @@ mod tests {
                 .mount(&mock_server)
                 .await;
 
-            let before_login = unix_now().unwrap();
+            let before_login = anyhow::Context::context(unix_now(), "unwrap")?;
             let result = login(
                 Some(mock_server.uri()),
                 Some("test-client".to_string()),
@@ -4107,7 +4310,7 @@ mod tests {
 
             assert!(result.is_ok());
 
-            let config = Config::load().unwrap();
+            let config = anyhow::Context::context(Config::load(), "unwrap")?;
             assert_eq!(config.server, Some(mock_server.uri()));
             assert_eq!(config.client_id, Some("test-client".to_string()));
             assert_eq!(config.access_token, Some("access-123".to_string()));
@@ -4120,15 +4323,17 @@ mod tests {
             );
             assert_eq!(config.kdf_iterations.map(KdfIterations::get), Some(600_000));
             assert_eq!(config.org_keys.get("org-1"), Some(&"2.org-key".to_string()));
-            let token_expiry = config.token_expiry.unwrap();
+            let token_expiry = anyhow::Context::context(config.token_expiry, "unwrap")?;
             assert!(token_expiry >= before_login + 3600);
-            assert!(token_expiry <= unix_now().unwrap() + 3600);
+            assert!(token_expiry <= unix_now().context("unwrap")? + 3600);
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_login_sync_failure_does_not_persist_logged_in_session() {
+        async fn test_login_sync_failure_does_not_persist_logged_in_session() -> anyhow::Result<()>
+        {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -4157,7 +4362,7 @@ mod tests {
 
             assert!(result.is_err());
 
-            let config = Config::load().unwrap();
+            let config = anyhow::Context::context(Config::load(), "unwrap")?;
             assert!(!config.is_logged_in());
             assert!(config.server.is_none());
             assert!(config.client_id.is_none());
@@ -4168,11 +4373,12 @@ mod tests {
             assert!(config.encrypted_key.is_none());
             assert!(config.encrypted_private_key.is_none());
             assert!(config.org_keys.is_empty());
-            assert!(!Config::tokens_path().unwrap().exists());
+            assert!(!Config::tokens_path().context("unwrap")?.exists());
+            Ok(())
         }
 
-        async fn assert_login_rejects_invalid_expires_in(expires_in: i64) {
-            let temp_dir = tempfile::TempDir::new().unwrap();
+        async fn assert_login_rejects_invalid_expires_in(expires_in: i64) -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -4193,32 +4399,35 @@ mod tests {
 
             assert!(result.is_err());
             assert_eq!(
-                result.unwrap_err().to_string(),
+                result.err().context("expected error")?.to_string(),
                 "Server returned invalid token lifetime: expires_in must be positive"
             );
 
-            let config = Config::load().unwrap();
+            let config = anyhow::Context::context(Config::load(), "unwrap")?;
             assert!(config.access_token.is_none());
             assert!(config.refresh_token.is_none());
             assert!(config.token_expiry.is_none());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_login_rejects_zero_expires_in() {
+        async fn test_login_rejects_zero_expires_in() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            assert_login_rejects_invalid_expires_in(0).await;
+            assert_login_rejects_invalid_expires_in(0).await?;
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_login_rejects_negative_expires_in() {
+        async fn test_login_rejects_negative_expires_in() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            assert_login_rejects_invalid_expires_in(-60).await;
+            assert_login_rejects_invalid_expires_in(-60).await?;
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_login_fails_when_server_unreachable() {
+        async fn test_login_fails_when_server_unreachable() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -4245,16 +4454,18 @@ mod tests {
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Server is not reachable")
             );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_login_fails_on_invalid_credentials() {
+        async fn test_login_fails_on_invalid_credentials() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -4287,12 +4498,13 @@ mod tests {
             .await;
 
             assert!(result.is_err());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_login_uses_existing_config_server_and_client_id() {
+        async fn test_login_uses_existing_config_server_and_client_id() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -4302,7 +4514,7 @@ mod tests {
                 client_id: Some("existing-client".to_string()),
                 ..Default::default()
             };
-            existing.save().unwrap();
+            anyhow::Context::context(existing.save(), "unwrap")?;
 
             Mock::given(method("GET"))
                 .and(path("/alive"))
@@ -4359,10 +4571,11 @@ mod tests {
 
             assert!(result.is_ok());
 
-            let config = Config::load().unwrap();
+            let config = anyhow::Context::context(Config::load(), "unwrap")?;
             assert_eq!(config.server, Some(mock_server.uri()));
             assert_eq!(config.client_id, Some("existing-client".to_string()));
             assert_eq!(config.access_token, Some("access-123".to_string()));
+            Ok(())
         }
     }
 
@@ -4383,7 +4596,7 @@ mod tests {
             password: &str,
             email: &str,
             iterations: u32,
-        ) -> String {
+        ) -> anyhow::Result<String> {
             use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
             use cbc::Encryptor;
             use hmac::{Hmac, KeyInit, Mac};
@@ -4393,35 +4606,46 @@ mod tests {
             let master_key = MasterKey::derive(
                 password,
                 email,
-                KdfIterations::new(iterations).expect("non-zero iterations"),
+                anyhow::Context::context(KdfIterations::new(iterations), "non-zero iterations")?,
             );
-            let stretched = master_key.stretch().unwrap();
+            let stretched = anyhow::Context::context(master_key.stretch(), "unwrap")?;
 
             let iv: Vec<u8> = (64u8..80).collect();
             let mut buf = symmetric_key.to_vec();
             let msg_len = buf.len();
             buf.resize(msg_len + 16, 0);
 
-            let ciphertext = Aes256CbcEnc::new_from_slices(stretched.enc_key(), &iv)
-                .unwrap()
-                .encrypt_padded::<Pkcs7>(&mut buf, msg_len)
-                .unwrap()
-                .to_vec();
+            let ciphertext = anyhow::Context::context(
+                anyhow::Context::context(
+                    Aes256CbcEnc::new_from_slices(stretched.enc_key(), &iv),
+                    "unwrap",
+                )?
+                .encrypt_padded::<Pkcs7>(&mut buf, msg_len),
+                "unwrap",
+            )?
+            .to_vec();
 
-            let mut hmac = Hmac::<Sha256>::new_from_slice(stretched.mac_key()).unwrap();
+            let mut hmac = anyhow::Context::context(
+                Hmac::<Sha256>::new_from_slice(stretched.mac_key()),
+                "unwrap",
+            )?;
             hmac.update(&iv);
             hmac.update(&ciphertext);
             let mac = hmac.finalize().into_bytes();
 
-            format!(
+            Ok(format!(
                 "2.{}|{}|{}",
                 BASE64.encode(&iv),
                 BASE64.encode(&ciphertext),
                 BASE64.encode(mac)
-            )
+            ))
         }
 
-        fn encrypt_bytes_for_test(plaintext: &[u8], enc_key: &[u8], mac_key: &[u8]) -> String {
+        fn encrypt_bytes_for_test(
+            plaintext: &[u8],
+            enc_key: &[u8],
+            mac_key: &[u8],
+        ) -> anyhow::Result<String> {
             use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
             use cbc::Encryptor;
             use hmac::{Hmac, KeyInit, Mac};
@@ -4433,40 +4657,49 @@ mod tests {
             let msg_len = buf.len();
             buf.resize(msg_len + 16, 0);
 
-            let ciphertext = Aes256CbcEnc::new_from_slices(enc_key, &iv)
-                .unwrap()
-                .encrypt_padded::<Pkcs7>(&mut buf, msg_len)
-                .unwrap()
-                .to_vec();
+            let ciphertext = anyhow::Context::context(
+                anyhow::Context::context(Aes256CbcEnc::new_from_slices(enc_key, &iv), "unwrap")?
+                    .encrypt_padded::<Pkcs7>(&mut buf, msg_len),
+                "unwrap",
+            )?
+            .to_vec();
 
-            let mut hmac = Hmac::<Sha256>::new_from_slice(mac_key).unwrap();
+            let mut hmac =
+                anyhow::Context::context(Hmac::<Sha256>::new_from_slice(mac_key), "unwrap")?;
             hmac.update(&iv);
             hmac.update(&ciphertext);
             let mac = hmac.finalize().into_bytes();
 
-            format!(
+            Ok(format!(
                 "2.{}|{}|{}",
                 BASE64.encode(&iv),
                 BASE64.encode(&ciphertext),
                 BASE64.encode(mac)
-            )
+            ))
         }
 
         #[tokio::test]
-        async fn test_unlock_fails_when_not_logged_in() {
+        async fn test_unlock_fails_when_not_logged_in() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let result = unlock(Some("password".to_string()), &CommandOptions::default()).await;
             assert!(result.is_err());
-            assert!(result.unwrap_err().to_string().contains("Not logged in"));
+            assert!(
+                result
+                    .err()
+                    .context("expected error")?
+                    .to_string()
+                    .contains("Not logged in")
+            );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_unlock_with_password_argument() {
+        async fn test_unlock_with_password_argument() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
@@ -4479,7 +4712,7 @@ mod tests {
                 "master-password",
                 "user@example.com",
                 100_000,
-            );
+            )?;
 
             let config = Config {
                 server: Some("https://vault.example.com".to_string()),
@@ -4490,7 +4723,7 @@ mod tests {
                 kdf_iterations: KdfIterations::new(100_000),
                 ..Default::default()
             };
-            config.save().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
 
             let result = unlock(
                 Some("master-password".to_string()),
@@ -4499,15 +4732,16 @@ mod tests {
             .await;
             assert!(result.is_ok());
 
-            let loaded = Config::load().unwrap();
+            let loaded = anyhow::Context::context(Config::load(), "unwrap")?;
             assert!(loaded.is_unlocked());
-            assert!(Config::keys_path().unwrap().exists());
+            assert!(Config::keys_path().context("unwrap")?.exists());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_unlock_fails_with_wrong_password() {
+        async fn test_unlock_fails_with_wrong_password() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
@@ -4520,7 +4754,7 @@ mod tests {
                 "master-password",
                 "user@example.com",
                 100_000,
-            );
+            )?;
 
             let config = Config {
                 server: Some("https://vault.example.com".to_string()),
@@ -4531,7 +4765,7 @@ mod tests {
                 kdf_iterations: KdfIterations::new(100_000),
                 ..Default::default()
             };
-            config.save().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
 
             let result = unlock(
                 Some("wrong-password".to_string()),
@@ -4541,16 +4775,18 @@ mod tests {
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Failed to decrypt vault key")
             );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_unlock_decrypts_org_keys() {
+        async fn test_unlock_decrypts_org_keys() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let user_keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
@@ -4563,23 +4799,26 @@ mod tests {
                 "master-password",
                 "user@example.com",
                 100_000,
-            );
+            )?;
 
             // Generate RSA key pair
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
             let public_key = PublicKey::from(&private_key);
-            let der = private_key.to_pkcs8_der().unwrap().as_bytes().to_vec();
+            let der = anyhow::Context::context(private_key.to_pkcs8_der(), "unwrap")?
+                .as_bytes()
+                .to_vec();
 
             let encrypted_private_key =
-                encrypt_bytes_for_test(&der, user_keys.enc_key_bytes(), user_keys.mac_key_bytes());
+                encrypt_bytes_for_test(&der, user_keys.enc_key_bytes(), user_keys.mac_key_bytes())?;
 
             // Encrypt org symmetric key with RSA
             let org_symmetric_key: Vec<u8> = (0..64).collect();
             let padding = Oaep::<Sha256>::new();
-            let encrypted_org_key = public_key
-                .encrypt(&mut rng, padding, &org_symmetric_key)
-                .unwrap();
+            let encrypted_org_key = anyhow::Context::context(
+                public_key.encrypt(&mut rng, padding, &org_symmetric_key),
+                "unwrap",
+            )?;
             let encrypted_org_key_str = format!("6.{}", BASE64.encode(&encrypted_org_key));
 
             let mut config = Config {
@@ -4593,10 +4832,10 @@ mod tests {
                 ..Default::default()
             };
             config.org_keys.insert(
-                OrgId::new("org-1".to_string()).unwrap(),
+                OrgId::new("org-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 encrypted_org_key_str,
             );
-            config.save().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
 
             let result = unlock(
                 Some("master-password".to_string()),
@@ -4605,14 +4844,13 @@ mod tests {
             .await;
             assert!(result.is_ok());
 
-            let loaded = Config::load().unwrap();
+            let loaded = anyhow::Context::context(Config::load(), "unwrap")?;
             assert!(loaded.is_unlocked());
-            let org_keys = loaded
-                .org_crypto_keys
-                .get("org-1")
-                .expect("org key present");
+            let org_keys =
+                anyhow::Context::context(loaded.org_crypto_keys.get("org-1"), "org key present")?;
             assert_eq!(*org_keys.enc_key_bytes(), org_symmetric_key[0..32]);
             assert_eq!(*org_keys.mac_key_bytes(), org_symmetric_key[32..64]);
+            Ok(())
         }
     }
 
@@ -4620,37 +4858,45 @@ mod tests {
         use super::*;
 
         #[test]
-        fn test_try_decrypt_some() {
+        fn test_try_decrypt_some() -> anyhow::Result<()> {
             let keys = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test;
             let crypto_keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
             let encrypted = keys(
                 b"secret",
                 crypto_keys.enc_key_bytes(),
                 crypto_keys.mac_key_bytes(),
-            );
-            let result = try_decrypt(&crypto_keys, Some(&encrypted)).unwrap();
+            )?;
+            let result =
+                anyhow::Context::context(try_decrypt(&crypto_keys, Some(&encrypted)), "unwrap")?;
             assert_eq!(result, Some("secret".to_string()));
+            Ok(())
         }
 
         #[test]
-        fn test_try_decrypt_none() {
+        fn test_try_decrypt_none() -> anyhow::Result<()> {
             let crypto_keys = CryptoKeys::from_key_bytes([0u8; 32], [0u8; 32]);
-            let result = try_decrypt(&crypto_keys, None).unwrap();
+            let result = anyhow::Context::context(try_decrypt(&crypto_keys, None), "unwrap")?;
             assert_eq!(result, None);
+            Ok(())
         }
 
         #[test]
-        fn test_get_field_string_some() {
+        fn test_get_field_string_some() -> anyhow::Result<()> {
             assert_eq!(
-                get_field_string(Some("value"), "username").unwrap(),
+                get_field_string(Some("value"), "username").context("unwrap")?,
                 "value"
             );
+            Ok(())
         }
 
         #[test]
-        fn test_get_field_string_none() {
-            let err = get_field_string(None, "password").unwrap_err();
+        fn test_get_field_string_none() -> anyhow::Result<()> {
+            let err = anyhow::Context::context(
+                get_field_string(None, "password").err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("Item has no password"));
+            Ok(())
         }
 
         #[test]
@@ -4762,7 +5008,7 @@ mod tests {
         }
 
         #[test]
-        fn test_find_cipher_output_finds_match() {
+        fn test_find_cipher_output_finds_match() -> anyhow::Result<()> {
             use crate::models::Cipher;
 
             let crypto_keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
@@ -4776,10 +5022,10 @@ mod tests {
                     b"Target",
                     crypto_keys.enc_key_bytes(),
                     crypto_keys.mac_key_bytes(),
-                );
+                )?;
 
             let ciphers = vec![Cipher {
-                id: CipherId::new("cipher-1".to_string()).unwrap(),
+                id: CipherId::new("cipher-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: Some(encrypted_name),
@@ -4798,11 +5044,13 @@ mod tests {
 
             let result = find_cipher_output(&ciphers, &config, |o| o.name == "Target", |_c| true);
             assert!(result.is_some());
-            assert_eq!(result.unwrap().name, "Target");
+            assert_eq!(result.context("unwrap")?.name, "Target");
+
+            Ok(())
         }
 
         #[test]
-        fn test_find_cipher_output_no_match() {
+        fn test_find_cipher_output_no_match() -> anyhow::Result<()> {
             use crate::models::Cipher;
 
             let crypto_keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
@@ -4816,10 +5064,10 @@ mod tests {
                     b"Other",
                     crypto_keys.enc_key_bytes(),
                     crypto_keys.mac_key_bytes(),
-                );
+                )?;
 
             let ciphers = vec![Cipher {
-                id: CipherId::new("cipher-1".to_string()).unwrap(),
+                id: CipherId::new("cipher-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: Some(encrypted_name),
@@ -4838,6 +5086,8 @@ mod tests {
 
             let result = find_cipher_output(&ciphers, &config, |o| o.name == "Target", |_c| true);
             assert!(result.is_none());
+
+            Ok(())
         }
     }
 
@@ -4851,7 +5101,10 @@ mod tests {
             Config::scoped_config_dir_override_for_thread(temp_dir.path().join("vaultwarden-cli"))
         }
 
-        fn encrypt_for_interpolate_test(value: &str, crypto_keys: &CryptoKeys) -> String {
+        fn encrypt_for_interpolate_test(
+            value: &str,
+            crypto_keys: &CryptoKeys,
+        ) -> anyhow::Result<String> {
             crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 value.as_bytes(),
                 crypto_keys.enc_key_bytes(),
@@ -4861,17 +5114,17 @@ mod tests {
 
         fn make_sync_response_with_logins(
             logins: &[(&str, &str, &str, &str)],
-        ) -> serde_json::Value {
+        ) -> anyhow::Result<serde_json::Value> {
             let crypto_keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
 
             let ciphers = logins
                 .iter()
                 .map(|(id, name, username, password)| {
-                    let encrypted_name = encrypt_for_interpolate_test(name, &crypto_keys);
-                    let encrypted_user = encrypt_for_interpolate_test(username, &crypto_keys);
-                    let encrypted_pass = encrypt_for_interpolate_test(password, &crypto_keys);
+                    let encrypted_name = encrypt_for_interpolate_test(name, &crypto_keys)?;
+                    let encrypted_user = encrypt_for_interpolate_test(username, &crypto_keys)?;
+                    let encrypted_pass = encrypt_for_interpolate_test(password, &crypto_keys)?;
 
-                    serde_json::json!({
+                    Ok(serde_json::json!({
                         "id": id,
                         "type": 1,
                         "name": encrypted_name,
@@ -4883,11 +5136,11 @@ mod tests {
                         },
                         "collectionIds": [],
                         "organizationId": null
-                    })
+                    }))
                 })
-                .collect::<Vec<_>>();
+                .collect::<anyhow::Result<Vec<_>>>()?;
 
-            serde_json::json!({
+            Ok(serde_json::json!({
                 "ciphers": ciphers,
                 "folders": [],
                 "collections": [],
@@ -4896,25 +5149,25 @@ mod tests {
                     "email": "user@example.com",
                     "organizations": []
                 }
-            })
+            }))
         }
 
-        fn make_sync_response_with_one_login() -> serde_json::Value {
+        fn make_sync_response_with_one_login() -> anyhow::Result<serde_json::Value> {
             make_sync_response_with_logins(&[("cipher-1", "MyLogin", "myuser", "mypass")])
         }
 
-        fn make_collection_response_with_missing_org_key() -> serde_json::Value {
+        fn make_collection_response_with_missing_org_key() -> anyhow::Result<serde_json::Value> {
             let crypto_keys = test_crypto_keys();
 
-            serde_json::json!({
+            Ok(serde_json::json!({
                 "ciphers": [
                     {
                         "id": "cipher-1",
                         "type": 1,
-                        "name": encrypt_for_interpolate_test("GoodLogin", &crypto_keys),
+                        "name": encrypt_for_interpolate_test("GoodLogin", &crypto_keys)?,
                         "login": {
-                            "username": encrypt_for_interpolate_test("good-user", &crypto_keys),
-                            "password": encrypt_for_interpolate_test("good-pass", &crypto_keys),
+                            "username": encrypt_for_interpolate_test("good-user", &crypto_keys)?,
+                            "password": encrypt_for_interpolate_test("good-pass", &crypto_keys)?,
                             "uris": null,
                             "totp": null
                         },
@@ -4924,10 +5177,10 @@ mod tests {
                     {
                         "id": "cipher-2",
                         "type": 1,
-                        "name": encrypt_for_interpolate_test("MissingOrgKey", &crypto_keys),
+                        "name": encrypt_for_interpolate_test("MissingOrgKey", &crypto_keys)?,
                         "login": {
-                            "username": encrypt_for_interpolate_test("bad-user", &crypto_keys),
-                            "password": encrypt_for_interpolate_test("bad-pass", &crypto_keys),
+                            "username": encrypt_for_interpolate_test("bad-user", &crypto_keys)?,
+                            "password": encrypt_for_interpolate_test("bad-pass", &crypto_keys)?,
                             "uris": null,
                             "totp": null
                         },
@@ -4948,7 +5201,7 @@ mod tests {
                     "email": "user@example.com",
                     "organizations": []
                 }
-            })
+            }))
         }
 
         fn test_crypto_keys() -> CryptoKeys {
@@ -4964,7 +5217,7 @@ mod tests {
                 .await;
         }
 
-        fn save_unlocked_test_config(mock_server: &MockServer) {
+        fn save_unlocked_test_config(mock_server: &MockServer) -> anyhow::Result<()> {
             let config = Config {
                 server: Some(mock_server.uri()),
                 access_token: Some("token".to_string()),
@@ -4973,78 +5226,89 @@ mod tests {
                 crypto_keys: Some(test_crypto_keys()),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_secrets_returns_child_exit_without_terminating_caller() {
+        async fn test_run_with_secrets_returns_child_exit_without_terminating_caller()
+        -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
-            mount_sync_response(&mock_server, make_sync_response_with_one_login()).await;
-            save_unlocked_test_config(&mock_server);
+            mount_sync_response(&mock_server, make_sync_response_with_one_login()?).await;
+            save_unlocked_test_config(&mock_server)?;
 
-            let outcome = run_with_secrets(RunOptions {
-                requested_items: &[String::from("MyLogin")],
-                search_by_uri: false,
-                org_filter: None,
-                folder_filter: None,
-                collection_filter: None,
-                info_only: false,
-                command: &[String::from("false")],
-                opts: &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            })
-            .await
-            .expect("run_with_secrets should return child status");
+            let outcome = anyhow::Context::context(
+                run_with_secrets(RunOptions {
+                    requested_items: &[String::from("MyLogin")],
+                    search_by_uri: false,
+                    org_filter: None,
+                    folder_filter: None,
+                    collection_filter: None,
+                    info_only: false,
+                    command: &[String::from("false")],
+                    opts: &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                })
+                .await,
+                "run_with_secrets should return child status",
+            )?;
 
             match outcome {
                 CommandOutcome::ChildExit(status) => assert_eq!(status.code(), Some(1)),
-                CommandOutcome::Success => panic!("expected child failure status"),
+                CommandOutcome::Success => {
+                    return Err(anyhow::anyhow!("expected child failure status"));
+                }
             }
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_secrets_errors_on_empty_uri_search_input() {
+        async fn test_run_with_secrets_errors_on_empty_uri_search_input() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
-            mount_sync_response(&mock_server, make_sync_response_with_one_login()).await;
-            save_unlocked_test_config(&mock_server);
+            mount_sync_response(&mock_server, make_sync_response_with_one_login()?).await;
+            save_unlocked_test_config(&mock_server)?;
 
-            let err = run_with_secrets(RunOptions {
-                requested_items: &[],
-                search_by_uri: true,
-                org_filter: None,
-                folder_filter: None,
-                collection_filter: None,
-                info_only: false,
-                command: &[String::from("true")],
-                opts: &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            })
-            .await
-            .expect_err("empty URI search should return an error");
+            let err = anyhow::Context::context(
+                run_with_secrets(RunOptions {
+                    requested_items: &[],
+                    search_by_uri: true,
+                    org_filter: None,
+                    folder_filter: None,
+                    collection_filter: None,
+                    info_only: false,
+                    command: &[String::from("true")],
+                    opts: &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                })
+                .await
+                .err(),
+                "empty URI search should return an error",
+            )?;
 
             assert!(
                 err.to_string()
                     .contains("URI search requires a URI argument")
             );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_secrets_fails_on_duplicate_item_names() {
+        async fn test_run_with_secrets_fails_on_duplicate_item_names() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5053,36 +5317,40 @@ mod tests {
                 make_sync_response_with_logins(&[
                     ("cipher-1", "MyLogin", "first-user", "first-pass"),
                     ("cipher-2", "mylogin", "second-user", "second-pass"),
-                ]),
+                ])?,
             )
             .await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
-            let err = run_with_secrets(RunOptions {
-                requested_items: &[String::from("MyLogin")],
-                search_by_uri: false,
-                org_filter: None,
-                folder_filter: None,
-                collection_filter: None,
-                info_only: false,
-                command: &[String::from("true")],
-                opts: &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            })
-            .await
-            .expect_err("duplicate item names should be ambiguous");
+            let err = anyhow::Context::context(
+                run_with_secrets(RunOptions {
+                    requested_items: &[String::from("MyLogin")],
+                    search_by_uri: false,
+                    org_filter: None,
+                    folder_filter: None,
+                    collection_filter: None,
+                    info_only: false,
+                    command: &[String::from("true")],
+                    opts: &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                })
+                .await
+                .err(),
+                "duplicate item names should be ambiguous",
+            )?;
 
             let message = err.to_string();
             assert!(message.contains("item name 'MyLogin' is ambiguous"));
             assert!(message.contains("2 vault items match case-insensitively"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_secrets_matches_secondary_uri() {
+        async fn test_run_with_secrets_matches_secondary_uri() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5097,7 +5365,7 @@ mod tests {
                         "pass",
                         &["https://example.net/login", "https://example.com/login"],
                         &keys
-                    ),
+                    )?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -5121,8 +5389,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = run_with_secrets(RunOptions {
                 requested_items: &[String::from("example.com/login")],
@@ -5139,12 +5407,13 @@ mod tests {
             })
             .await;
             assert!(matches!(result, Ok(CommandOutcome::Success)));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_secrets_reports_ambiguous_uri_matches() {
+        async fn test_run_with_secrets_reports_ambiguous_uri_matches() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5159,7 +5428,7 @@ mod tests {
                         "pass",
                         &["https://example.com/login"],
                         &keys
-                    ),
+                    )?,
                     make_encrypted_login_with_uris(
                         "cipher-2",
                         "Secondary App",
@@ -5167,7 +5436,7 @@ mod tests {
                         "other-pass",
                         &["https://backup.example.com", "https://example.com/help"],
                         &keys
-                    ),
+                    )?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -5191,41 +5460,46 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
-            let err = run_with_secrets(RunOptions {
-                requested_items: &[String::from("example.com")],
-                search_by_uri: true,
-                org_filter: None,
-                folder_filter: None,
-                collection_filter: None,
-                info_only: false,
-                command: &[String::from("true")],
-                opts: &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            })
-            .await
-            .expect_err("ambiguous URI search should return an error");
+            let err = anyhow::Context::context(
+                run_with_secrets(RunOptions {
+                    requested_items: &[String::from("example.com")],
+                    search_by_uri: true,
+                    org_filter: None,
+                    folder_filter: None,
+                    collection_filter: None,
+                    info_only: false,
+                    command: &[String::from("true")],
+                    opts: &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                })
+                .await
+                .err(),
+                "ambiguous URI search should return an error",
+            )?;
 
             let message = err.to_string();
             assert!(message.contains("URI 'example.com' is ambiguous"));
             assert!(message.contains("2 vault items match case-insensitively"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_secrets_allows_id_to_disambiguate_duplicate_names() {
+        async fn test_run_with_secrets_allows_id_to_disambiguate_duplicate_names()
+        -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
             let sync_response = make_sync_response_with_logins(&[
                 ("cipher-1", "MyLogin", "first-user", "first-pass"),
                 ("cipher-2", "mylogin", "second-user", "second-pass"),
-            ]);
+            ])?;
             Mock::given(method("GET"))
                 .and(path("/api/ciphers/cipher-2"))
                 .respond_with(
@@ -5240,7 +5514,7 @@ mod tests {
                 .expect(0)
                 .mount(&mock_server)
                 .await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let result = run_with_secrets(RunOptions {
                 requested_items: &[String::from("cipher-2")],
@@ -5258,16 +5532,18 @@ mod tests {
             .await;
 
             assert!(matches!(result, Ok(CommandOutcome::Success)));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_collection_filter_fails_on_selected_missing_org_key() {
+        async fn test_run_with_collection_filter_fails_on_selected_missing_org_key()
+        -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
-            let full_response = make_collection_response_with_missing_org_key();
+            let full_response = make_collection_response_with_missing_org_key()?;
             let mut sync_response = full_response.clone();
             sync_response["ciphers"] = serde_json::json!([]);
             mount_sync_response(&mock_server, sync_response).await;
@@ -5282,34 +5558,38 @@ mod tests {
                 .expect(1)
                 .mount(&mock_server)
                 .await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
-            let err = run_with_secrets(RunOptions {
-                requested_items: &[],
-                search_by_uri: false,
-                org_filter: None,
-                folder_filter: None,
-                collection_filter: Some("DZ1"),
-                info_only: false,
-                command: &[String::from("true")],
-                opts: &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            })
-            .await
-            .expect_err("selected filtered item without keys should fail the run");
+            let err = anyhow::Context::context(
+                run_with_secrets(RunOptions {
+                    requested_items: &[],
+                    search_by_uri: false,
+                    org_filter: None,
+                    folder_filter: None,
+                    collection_filter: Some("DZ1"),
+                    info_only: false,
+                    command: &[String::from("true")],
+                    opts: &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                })
+                .await
+                .err(),
+                "selected filtered item without keys should fail the run",
+            )?;
 
             let message = err.to_string();
             assert!(message.contains("filtered run could not decrypt 1 selected item(s)"));
             assert!(message.contains("cipher-2"));
             assert!(message.contains("Organization key not available for org org-1"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_secrets_decrypts_filtered_collection_items() {
+        async fn test_run_with_secrets_decrypts_filtered_collection_items() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5317,10 +5597,10 @@ mod tests {
             let cipher = serde_json::json!({
                 "id": "cipher-1",
                 "type": 1,
-                "name": encrypt_for_interpolate_test("MyLogin", &keys),
+                "name": encrypt_for_interpolate_test("MyLogin", &keys)?,
                 "login": {
-                    "username": encrypt_for_interpolate_test("myuser", &keys),
-                    "password": encrypt_for_interpolate_test("mypass", &keys),
+                    "username": encrypt_for_interpolate_test("myuser", &keys)?,
+                    "password": encrypt_for_interpolate_test("mypass", &keys)?,
                     "uris": null,
                     "totp": null
                 },
@@ -5332,7 +5612,7 @@ mod tests {
                 "folders": [],
                 "collections": [{
                     "id": "DZ1",
-                    "name": encrypt_for_interpolate_test("Col", &keys),
+                    "name": encrypt_for_interpolate_test("Col", &keys)?,
                     "organizationId": "org-1"
                 }],
                 "profile": {
@@ -5353,7 +5633,7 @@ mod tests {
                 .expect(1)
                 .mount(&mock_server)
                 .await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let result = run_with_secrets(RunOptions {
                 requested_items: &[],
@@ -5371,12 +5651,14 @@ mod tests {
             .await;
 
             assert!(matches!(result, Ok(CommandOutcome::Success)));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_folder_filter_resolves_encrypted_folder_name() {
+        async fn test_run_with_folder_filter_resolves_encrypted_folder_name() -> anyhow::Result<()>
+        {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5384,10 +5666,10 @@ mod tests {
             let cipher = serde_json::json!({
                 "id": "cipher-1",
                 "type": 1,
-                "name": encrypt_for_interpolate_test("FolderItem", &keys),
+                "name": encrypt_for_interpolate_test("FolderItem", &keys)?,
                 "login": {
-                    "username": encrypt_for_interpolate_test("folder-user", &keys),
-                    "password": encrypt_for_interpolate_test("folder-pass", &keys),
+                    "username": encrypt_for_interpolate_test("folder-user", &keys)?,
+                    "password": encrypt_for_interpolate_test("folder-pass", &keys)?,
                     "uris": null,
                     "totp": null
                 },
@@ -5400,11 +5682,11 @@ mod tests {
                 "folders": [
                     {
                         "id": "folder-1",
-                        "name": encrypt_for_interpolate_test("Other", &keys)
+                        "name": encrypt_for_interpolate_test("Other", &keys)?
                     },
                     {
                         "id": "folder-2",
-                        "name": encrypt_for_interpolate_test("Projects", &keys)
+                        "name": encrypt_for_interpolate_test("Projects", &keys)?
                     }
                 ],
                 "collections": [],
@@ -5415,7 +5697,7 @@ mod tests {
                 }
             });
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let result = run_with_secrets(RunOptions {
                 requested_items: &[],
@@ -5433,12 +5715,13 @@ mod tests {
             .await;
 
             assert!(matches!(result, Ok(CommandOutcome::Success)));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_folder_filter_reports_undecryptable_items() {
+        async fn test_run_with_folder_filter_reports_undecryptable_items() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5446,10 +5729,10 @@ mod tests {
             let good = serde_json::json!({
                 "id": "cipher-good",
                 "type": 1,
-                "name": encrypt_for_interpolate_test("GoodItem", &keys),
+                "name": encrypt_for_interpolate_test("GoodItem", &keys)?,
                 "login": {
-                    "username": encrypt_for_interpolate_test("good-user", &keys),
-                    "password": encrypt_for_interpolate_test("good-pass", &keys),
+                    "username": encrypt_for_interpolate_test("good-user", &keys)?,
+                    "password": encrypt_for_interpolate_test("good-pass", &keys)?,
                     "uris": null,
                     "totp": null
                 },
@@ -5460,10 +5743,10 @@ mod tests {
             let bad = serde_json::json!({
                 "id": "cipher-bad",
                 "type": 1,
-                "name": encrypt_for_interpolate_test("BadItem", &keys),
+                "name": encrypt_for_interpolate_test("BadItem", &keys)?,
                 "login": {
-                    "username": encrypt_for_interpolate_test("bad-user", &keys),
-                    "password": encrypt_for_interpolate_test("bad-pass", &keys),
+                    "username": encrypt_for_interpolate_test("bad-user", &keys)?,
+                    "password": encrypt_for_interpolate_test("bad-pass", &keys)?,
                     "uris": null,
                     "totp": null
                 },
@@ -5485,34 +5768,39 @@ mod tests {
                 }
             });
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
-            let err = run_with_secrets(RunOptions {
-                requested_items: &[],
-                search_by_uri: false,
-                org_filter: None,
-                folder_filter: Some("folder-1"),
-                collection_filter: None,
-                info_only: false,
-                command: &[String::from("true")],
-                opts: &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            })
-            .await
-            .expect_err("folder-filtered run must report undecryptable items");
+            let err = anyhow::Context::context(
+                run_with_secrets(RunOptions {
+                    requested_items: &[],
+                    search_by_uri: false,
+                    org_filter: None,
+                    folder_filter: Some("folder-1"),
+                    collection_filter: None,
+                    info_only: false,
+                    command: &[String::from("true")],
+                    opts: &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                })
+                .await
+                .err(),
+                "folder-filtered run must report undecryptable items",
+            )?;
 
             let message = err.to_string();
             assert!(message.contains("filtered run could not decrypt 1 selected item(s)"));
             assert!(message.contains("cipher-bad"));
             assert!(message.contains("Organization key not available for org org-1"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_run_with_folder_filter_succeeds_when_all_items_decrypt() {
+        async fn test_run_with_folder_filter_succeeds_when_all_items_decrypt() -> anyhow::Result<()>
+        {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5520,10 +5808,10 @@ mod tests {
             let cipher = serde_json::json!({
                 "id": "cipher-1",
                 "type": 1,
-                "name": encrypt_for_interpolate_test("FolderItem", &keys),
+                "name": encrypt_for_interpolate_test("FolderItem", &keys)?,
                 "login": {
-                    "username": encrypt_for_interpolate_test("folder-user", &keys),
-                    "password": encrypt_for_interpolate_test("folder-pass", &keys),
+                    "username": encrypt_for_interpolate_test("folder-user", &keys)?,
+                    "password": encrypt_for_interpolate_test("folder-pass", &keys)?,
                     "uris": null,
                     "totp": null
                 },
@@ -5545,7 +5833,7 @@ mod tests {
                 }
             });
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let result = run_with_secrets(RunOptions {
                 requested_items: &[],
@@ -5563,30 +5851,33 @@ mod tests {
             .await;
 
             assert!(matches!(result, Ok(CommandOutcome::Success)));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_replaces_placeholders() {
+        async fn test_interpolate_replaces_placeholders() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
 
-            let sync_response = make_sync_response_with_one_login();
+            let sync_response = make_sync_response_with_one_login()?;
 
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
-            std::fs::write(
-                &input_path,
-                "user: ((MyLogin.username))\npass: ((MyLogin.password))\n",
-            )
-            .unwrap();
+            anyhow::Context::context(
+                std::fs::write(
+                    &input_path,
+                    "user: ((MyLogin.username))\npass: ((MyLogin.password))\n",
+                ),
+                "unwrap",
+            )?;
 
             let result = interpolate(
-                input_path.to_str().unwrap(),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
                 None,
                 MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
@@ -5596,28 +5887,32 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_writes_to_output_file() {
+        async fn test_interpolate_writes_to_output_file() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
 
-            let sync_response = make_sync_response_with_one_login();
+            let sync_response = make_sync_response_with_one_login()?;
 
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
-            std::fs::write(&input_path, "user: ((MyLogin.username))\n").unwrap();
+            anyhow::Context::context(
+                std::fs::write(&input_path, "user: ((MyLogin.username))\n"),
+                "unwrap",
+            )?;
 
             let output_path = temp_dir.path().join("output.yml");
             let result = interpolate(
-                input_path.to_str().unwrap(),
-                Some(output_path.to_str().unwrap()),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
+                Some(anyhow::Context::context(output_path.to_str(), "unwrap")?),
                 MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
@@ -5627,28 +5922,32 @@ mod tests {
             .await;
             assert!(result.is_ok());
 
-            let output = std::fs::read_to_string(&output_path).unwrap();
+            let output = anyhow::Context::context(std::fs::read_to_string(&output_path), "unwrap")?;
             assert_eq!(output, "user: myuser\n");
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_fails_on_missing_placeholder() {
+        async fn test_interpolate_fails_on_missing_placeholder() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
 
-            let sync_response = make_sync_response_with_one_login();
+            let sync_response = make_sync_response_with_one_login()?;
 
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
-            std::fs::write(&input_path, "missing: ((Unknown.item))\n").unwrap();
+            anyhow::Context::context(
+                std::fs::write(&input_path, "missing: ((Unknown.item))\n"),
+                "unwrap",
+            )?;
 
             let result = interpolate(
-                input_path.to_str().unwrap(),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
                 None,
                 MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
@@ -5660,32 +5959,37 @@ mod tests {
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Interpolation failed")
             );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_skips_missing_placeholders() {
+        async fn test_interpolate_skips_missing_placeholders() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
 
-            let sync_response = make_sync_response_with_one_login();
+            let sync_response = make_sync_response_with_one_login()?;
 
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
-            std::fs::write(&input_path, "keep: ((Missing.item))\n").unwrap();
+            anyhow::Context::context(
+                std::fs::write(&input_path, "keep: ((Missing.item))\n"),
+                "unwrap",
+            )?;
 
             let output_path = temp_dir.path().join("output.yml");
             let result = interpolate(
-                input_path.to_str().unwrap(),
-                Some(output_path.to_str().unwrap()),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
+                Some(anyhow::Context::context(output_path.to_str(), "unwrap")?),
                 MissingPlaceholderPolicy::Skip,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
@@ -5695,29 +5999,33 @@ mod tests {
             .await;
             assert!(result.is_ok());
 
-            let output = std::fs::read_to_string(&output_path).unwrap();
+            let output = anyhow::Context::context(std::fs::read_to_string(&output_path), "unwrap")?;
             assert_eq!(output, "keep: ((Missing.item))\n");
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_fails_on_duplicate_item_names() {
+        async fn test_interpolate_fails_on_duplicate_item_names() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
             let sync_response = make_sync_response_with_logins(&[
                 ("cipher-1", "MyLogin", "first-user", "first-pass"),
                 ("cipher-2", "MyLogin", "second-user", "second-pass"),
-            ]);
+            ])?;
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
-            std::fs::write(&input_path, "user: ((MyLogin.username))\n").unwrap();
+            anyhow::Context::context(
+                std::fs::write(&input_path, "user: ((MyLogin.username))\n"),
+                "unwrap",
+            )?;
 
             let result = interpolate(
-                input_path.to_str().unwrap(),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
                 None,
                 MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
@@ -5727,32 +6035,37 @@ mod tests {
             )
             .await;
 
-            let err = result.unwrap_err().to_string();
+            let err = anyhow::Context::context(result.err(), "expected error")?.to_string();
             assert!(err.contains("Interpolation failed"));
             assert!(err.contains("MyLogin.username"));
             assert!(err.contains("item name 'MyLogin' is ambiguous"));
             assert!(err.contains("2 vault items match case-insensitively"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_fails_on_case_insensitive_duplicate_item_names() {
+        async fn test_interpolate_fails_on_case_insensitive_duplicate_item_names()
+        -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
             let sync_response = make_sync_response_with_logins(&[
                 ("cipher-1", "MyLogin", "first-user", "first-pass"),
                 ("cipher-2", "mylogin", "second-user", "second-pass"),
-            ]);
+            ])?;
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
-            std::fs::write(&input_path, "user: ((MYLOGIN.username))\n").unwrap();
+            anyhow::Context::context(
+                std::fs::write(&input_path, "user: ((MYLOGIN.username))\n"),
+                "unwrap",
+            )?;
 
             let result = interpolate(
-                input_path.to_str().unwrap(),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
                 None,
                 MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
@@ -5762,32 +6075,37 @@ mod tests {
             )
             .await;
 
-            let err = result.unwrap_err().to_string();
+            let err = anyhow::Context::context(result.err(), "expected error")?.to_string();
             assert!(err.contains("item name 'MYLOGIN' is ambiguous"));
             assert!(err.contains("2 vault items match case-insensitively"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_allows_item_id_to_disambiguate_duplicate_names() {
+        async fn test_interpolate_allows_item_id_to_disambiguate_duplicate_names()
+        -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
             let sync_response = make_sync_response_with_logins(&[
                 ("cipher-1", "MyLogin", "first-user", "first-pass"),
                 ("cipher-2", "MyLogin", "second-user", "second-pass"),
-            ]);
+            ])?;
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
-            std::fs::write(&input_path, "user: ((cipher-2.username))\n").unwrap();
+            anyhow::Context::context(
+                std::fs::write(&input_path, "user: ((cipher-2.username))\n"),
+                "unwrap",
+            )?;
 
             let output_path = temp_dir.path().join("output.yml");
             let result = interpolate(
-                input_path.to_str().unwrap(),
-                Some(output_path.to_str().unwrap()),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
+                Some(anyhow::Context::context(output_path.to_str(), "unwrap")?),
                 MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
@@ -5797,14 +6115,16 @@ mod tests {
             .await;
 
             assert!(result.is_ok());
-            let output = std::fs::read_to_string(&output_path).unwrap();
+            let output = anyhow::Context::context(std::fs::read_to_string(&output_path), "unwrap")?;
             assert_eq!(output, "user: second-user\n");
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_resolves_placeholder_by_id_with_many_ciphers() {
+        async fn test_interpolate_resolves_placeholder_by_id_with_many_ciphers()
+        -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5827,18 +6147,21 @@ mod tests {
                     (id.as_str(), name.as_str(), user.as_str(), pass.as_str())
                 })
                 .collect();
-            let sync_response = make_sync_response_with_logins(&login_refs);
+            let sync_response = make_sync_response_with_logins(&login_refs)?;
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
             // Resolve a placeholder by cipher id (not name), deep in the index.
-            std::fs::write(&input_path, "user: ((cipher-487.username))\n").unwrap();
+            anyhow::Context::context(
+                std::fs::write(&input_path, "user: ((cipher-487.username))\n"),
+                "unwrap",
+            )?;
 
             let output_path = temp_dir.path().join("output.yml");
             let result = interpolate(
-                input_path.to_str().unwrap(),
-                Some(output_path.to_str().unwrap()),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
+                Some(anyhow::Context::context(output_path.to_str(), "unwrap")?),
                 MissingPlaceholderPolicy::Fail,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
@@ -5848,31 +6171,36 @@ mod tests {
             .await;
 
             assert!(result.is_ok());
-            let output = std::fs::read_to_string(&output_path).unwrap();
+            let output = anyhow::Context::context(std::fs::read_to_string(&output_path), "unwrap")?;
             assert_eq!(output, "user: user487\n");
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_interpolate_skip_missing_leaves_ambiguous_placeholder_unchanged() {
+        async fn test_interpolate_skip_missing_leaves_ambiguous_placeholder_unchanged()
+        -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
             let sync_response = make_sync_response_with_logins(&[
                 ("cipher-1", "MyLogin", "first-user", "first-pass"),
                 ("cipher-2", "MyLogin", "second-user", "second-pass"),
-            ]);
+            ])?;
             mount_sync_response(&mock_server, sync_response).await;
-            save_unlocked_test_config(&mock_server);
+            save_unlocked_test_config(&mock_server)?;
 
             let input_path = temp_dir.path().join("input.yml");
-            std::fs::write(&input_path, "user: ((MyLogin.username))\n").unwrap();
+            anyhow::Context::context(
+                std::fs::write(&input_path, "user: ((MyLogin.username))\n"),
+                "unwrap",
+            )?;
 
             let output_path = temp_dir.path().join("output.yml");
             let result = interpolate(
-                input_path.to_str().unwrap(),
-                Some(output_path.to_str().unwrap()),
+                anyhow::Context::context(input_path.to_str(), "unwrap")?,
+                Some(anyhow::Context::context(output_path.to_str(), "unwrap")?),
                 MissingPlaceholderPolicy::Skip,
                 &CommandOptions {
                     allow_insecure_http: HttpPolicy::AllowInsecure,
@@ -5882,8 +6210,9 @@ mod tests {
             .await;
 
             assert!(result.is_ok());
-            let output = std::fs::read_to_string(&output_path).unwrap();
+            let output = anyhow::Context::context(std::fs::read_to_string(&output_path), "unwrap")?;
             assert_eq!(output, "user: ((MyLogin.username))\n");
+            Ok(())
         }
     }
 
@@ -5904,29 +6233,29 @@ mod tests {
             password: &str,
             uri: &str,
             keys: &CryptoKeys,
-        ) -> serde_json::Value {
+        ) -> anyhow::Result<serde_json::Value> {
             let enc_name = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 name.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
             let enc_user = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 username.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
             let enc_pass = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 password.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
             let enc_uri = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 uri.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
 
-            serde_json::json!({
+            Ok(serde_json::json!({
                 "id": id,
                 "type": 1,
                 "name": enc_name,
@@ -5938,30 +6267,34 @@ mod tests {
                 },
                 "collectionIds": [],
                 "organizationId": null
-            })
+            }))
         }
 
-        fn make_encrypted_note(id: &str, name: &str, keys: &CryptoKeys) -> serde_json::Value {
+        fn make_encrypted_note(
+            id: &str,
+            name: &str,
+            keys: &CryptoKeys,
+        ) -> anyhow::Result<serde_json::Value> {
             let enc_name = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 name.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
 
-            serde_json::json!({
+            Ok(serde_json::json!({
                 "id": id,
                 "type": 2,
                 "name": enc_name,
                 "secureNote": {},
                 "collectionIds": [],
                 "organizationId": null
-            })
+            }))
         }
 
         #[tokio::test]
-        async fn test_list_no_filters_shows_all_items() {
+        async fn test_list_no_filters_shows_all_items() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -5969,8 +6302,8 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
-                    make_encrypted_note("cipher-2", "MyNote", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
+                    make_encrypted_note("cipher-2", "MyNote", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6004,8 +6337,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = list(
                 None,
@@ -6020,12 +6353,13 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_list_with_type_filter() {
+        async fn test_list_with_type_filter() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6033,8 +6367,8 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
-                    make_encrypted_note("cipher-2", "MyNote", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
+                    make_encrypted_note("cipher-2", "MyNote", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6068,8 +6402,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = list(
                 Some("login".to_string()),
@@ -6084,12 +6418,13 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_list_with_search_filter() {
+        async fn test_list_with_search_filter() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6097,8 +6432,8 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
-                    make_encrypted_login("cipher-2", "GitLab", "admin", "secret", "https://gitlab.com", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
+                    make_encrypted_login("cipher-2", "GitLab", "admin", "secret", "https://gitlab.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6132,8 +6467,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = list(
                 None,
@@ -6148,12 +6483,13 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_list_no_matches() {
+        async fn test_list_no_matches() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6161,7 +6497,7 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6195,8 +6531,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = list(
                 Some("note".to_string()),
@@ -6211,12 +6547,13 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_list_invalid_type_filter_errors() {
+        async fn test_list_invalid_type_filter_errors() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6247,8 +6584,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = list(
                 Some("invalid".to_string()),
@@ -6265,10 +6602,12 @@ mod tests {
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Invalid type filter")
             );
+            Ok(())
         }
     }
 
@@ -6289,29 +6628,29 @@ mod tests {
             password: &str,
             uri: &str,
             keys: &CryptoKeys,
-        ) -> serde_json::Value {
+        ) -> anyhow::Result<serde_json::Value> {
             let enc_name = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 name.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
             let enc_user = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 username.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
             let enc_pass = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 password.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
             let enc_uri = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 uri.as_bytes(),
                 keys.enc_key_bytes(),
                 keys.mac_key_bytes(),
-            );
+            )?;
 
-            serde_json::json!({
+            Ok(serde_json::json!({
                 "id": id,
                 "type": 1,
                 "name": enc_name,
@@ -6323,13 +6662,13 @@ mod tests {
                 },
                 "collectionIds": [],
                 "organizationId": null
-            })
+            }))
         }
 
         #[tokio::test]
-        async fn test_get_by_id() {
+        async fn test_get_by_id() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6337,7 +6676,7 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6371,8 +6710,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get(
                 "cipher-1",
@@ -6387,19 +6726,20 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_json_by_id_requires_plaintext_opt_in() {
+        async fn test_get_json_by_id_requires_plaintext_opt_in() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
             let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6427,36 +6767,40 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
-            let err = get(
-                "cipher-1",
-                OutputFormat::Json,
-                None,
-                None,
-                &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect_err("JSON output without opt-in must be rejected");
+            let err = anyhow::Context::context(
+                get(
+                    "cipher-1",
+                    OutputFormat::Json,
+                    None,
+                    None,
+                    &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .err(),
+                "JSON output without opt-in must be rejected",
+            )?;
 
             assert!(err.to_string().contains("Plaintext JSON output"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_json_by_name_requires_plaintext_opt_in() {
+        async fn test_get_json_by_name_requires_plaintext_opt_in() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
             let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6482,29 +6826,33 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
-            let err = get(
-                "GitHub",
-                OutputFormat::Json,
-                None,
-                None,
-                &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect_err("JSON output without opt-in must be rejected");
+            let err = anyhow::Context::context(
+                get(
+                    "GitHub",
+                    OutputFormat::Json,
+                    None,
+                    None,
+                    &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .err(),
+                "JSON output without opt-in must be rejected",
+            )?;
 
             assert!(err.to_string().contains("Plaintext JSON output"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_with_collection_filter_does_not_fetch_api_by_id() {
+        async fn test_get_with_collection_filter_does_not_fetch_api_by_id() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6517,7 +6865,7 @@ mod tests {
                 "pass",
                 "https://github.com",
                 &keys,
-            );
+            )?;
             filtered_cipher["collectionIds"] = serde_json::json!(["collection-1"]);
             let api_only_cipher = make_encrypted_login(
                 "cipher-2",
@@ -6526,7 +6874,7 @@ mod tests {
                 "api-pass",
                 "https://api.example.com",
                 &keys,
-            );
+            )?;
             let sync_response = serde_json::json!({
                 "ciphers": [],
                 "folders": [],
@@ -6575,29 +6923,33 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
-            let err = get(
-                "cipher-2",
-                OutputFormat::Env,
-                None,
-                Some("collection-1".to_string()),
-                &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect_err("collection-filtered get must not use the API id lookup");
+            let err = anyhow::Context::context(
+                get(
+                    "cipher-2",
+                    OutputFormat::Env,
+                    None,
+                    Some("collection-1".to_string()),
+                    &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .err(),
+                "collection-filtered get must not use the API id lookup",
+            )?;
 
             assert!(err.to_string().contains("not found"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_by_name() {
+        async fn test_get_by_name() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6605,7 +6957,7 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6630,8 +6982,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get(
                 "github",
@@ -6646,12 +6998,14 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_by_name_with_collection_filter_uses_filtered_ciphers() {
+        async fn test_get_by_name_with_collection_filter_uses_filtered_ciphers()
+        -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6664,7 +7018,7 @@ mod tests {
                 "pass",
                 "https://github.com",
                 &keys,
-            );
+            )?;
             filtered_cipher["collectionIds"] = serde_json::json!(["collection-1"]);
             let sync_response = serde_json::json!({
                 "ciphers": [],
@@ -6709,8 +7063,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get(
                 "github",
@@ -6725,12 +7079,13 @@ mod tests {
             )
             .await;
             assert!(result.is_ok(), "{result:?}");
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_does_not_fall_back_to_uri_match() {
+        async fn test_get_does_not_fall_back_to_uri_match() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6738,7 +7093,7 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "Work Login", "user", "pass", "https://github.com", &keys),
+                    make_encrypted_login("cipher-1", "Work Login", "user", "pass", "https://github.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6763,8 +7118,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get(
                 "github.com",
@@ -6780,13 +7135,20 @@ mod tests {
             .await;
 
             assert!(result.is_err());
-            assert!(result.unwrap_err().to_string().contains("not found"));
+            assert!(
+                result
+                    .err()
+                    .context("expected error")?
+                    .to_string()
+                    .contains("not found")
+            );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_fails_on_duplicate_item_names() {
+        async fn test_get_fails_on_duplicate_item_names() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6794,8 +7156,8 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user-1", "pass-1", "https://github.com/one", &keys),
-                    make_encrypted_login("cipher-2", "github", "user-2", "pass-2", "https://github.com/two", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user-1", "pass-1", "https://github.com/one", &keys)?,
+                    make_encrypted_login("cipher-2", "github", "user-2", "pass-2", "https://github.com/two", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6820,32 +7182,36 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
-            let err = get(
-                "github",
-                OutputFormat::Json,
-                None,
-                None,
-                &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect_err("duplicate item names should be ambiguous");
+            let err = anyhow::Context::context(
+                get(
+                    "github",
+                    OutputFormat::Json,
+                    None,
+                    None,
+                    &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        allow_plaintext_json: PlaintextJsonPolicy::Allow,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .err(),
+                "duplicate item names should be ambiguous",
+            )?;
 
             let message = err.to_string();
             assert!(message.contains("item name 'github' is ambiguous"));
             assert!(message.contains("2 vault items match case-insensitively"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_allows_id_to_disambiguate_duplicate_names() {
+        async fn test_get_allows_id_to_disambiguate_duplicate_names() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6853,8 +7219,8 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user-1", "pass-1", "https://github.com/one", &keys),
-                    make_encrypted_login("cipher-2", "github", "user-2", "pass-2", "https://github.com/two", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user-1", "pass-1", "https://github.com/one", &keys)?,
+                    make_encrypted_login("cipher-2", "github", "user-2", "pass-2", "https://github.com/two", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -6879,8 +7245,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get(
                 "cipher-2",
@@ -6896,12 +7262,13 @@ mod tests {
             .await;
 
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_not_found() {
+        async fn test_get_not_found() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6932,8 +7299,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get(
                 "missing",
@@ -6948,7 +7315,14 @@ mod tests {
             )
             .await;
             assert!(result.is_err());
-            assert!(result.unwrap_err().to_string().contains("not found"));
+            assert!(
+                result
+                    .err()
+                    .context("expected error")?
+                    .to_string()
+                    .contains("not found")
+            );
+            Ok(())
         }
     }
 
@@ -6969,14 +7343,14 @@ mod tests {
             password: &str,
             uri: &str,
             keys: &CryptoKeys,
-        ) -> serde_json::Value {
+        ) -> anyhow::Result<serde_json::Value> {
             make_encrypted_login_with_uris(id, name, username, password, &[uri], keys)
         }
 
         #[tokio::test]
-        async fn test_get_by_uri_matches_secondary_uri() {
+        async fn test_get_by_uri_matches_secondary_uri() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -6991,7 +7365,7 @@ mod tests {
                         "pass",
                         &["https://example.net/login", "https://github.com/login"],
                         &keys
-                    ),
+                    )?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -7016,8 +7390,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get_by_uri(
                 "github.com/login",
@@ -7032,12 +7406,14 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_by_uri_reports_ambiguous_when_multiple_items_match() {
+        async fn test_get_by_uri_reports_ambiguous_when_multiple_items_match() -> anyhow::Result<()>
+        {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -7052,7 +7428,7 @@ mod tests {
                         "pass",
                         &["https://github.com/login", "https://help.example.com"],
                         &keys
-                    ),
+                    )?,
                     make_encrypted_login_with_uris(
                         "cipher-2",
                         "Other App",
@@ -7060,7 +7436,7 @@ mod tests {
                         "other-pass",
                         &["https://backup.example.com", "https://github.com/help"],
                         &keys
-                    ),
+                    )?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -7085,32 +7461,36 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
-            let err = get_by_uri(
-                "github.com",
-                OutputFormat::Json,
-                None,
-                None,
-                &CommandOptions {
-                    allow_insecure_http: HttpPolicy::AllowInsecure,
-                    allow_plaintext_json: PlaintextJsonPolicy::Allow,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect_err("ambiguous URI match should return an error");
+            let err = anyhow::Context::context(
+                get_by_uri(
+                    "github.com",
+                    OutputFormat::Json,
+                    None,
+                    None,
+                    &CommandOptions {
+                        allow_insecure_http: HttpPolicy::AllowInsecure,
+                        allow_plaintext_json: PlaintextJsonPolicy::Allow,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .err(),
+                "ambiguous URI match should return an error",
+            )?;
 
             let message = err.to_string();
             assert!(message.contains("URI 'github.com' is ambiguous"));
             assert!(message.contains("2 vault items match case-insensitively"));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_by_uri_match() {
+        async fn test_get_by_uri_match() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -7118,7 +7498,7 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -7143,8 +7523,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get_by_uri(
                 "github.com",
@@ -7159,12 +7539,13 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_by_uri_env_format_skips_plaintext_json_check() {
+        async fn test_get_by_uri_env_format_skips_plaintext_json_check() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -7172,7 +7553,7 @@ mod tests {
 
             let sync_response = serde_json::json!({
                 "ciphers": [
-                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys),
+                    make_encrypted_login("cipher-1", "GitHub", "user", "pass", "https://github.com", &keys)?,
                 ],
                 "folders": [],
                 "collections": [],
@@ -7197,8 +7578,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get_by_uri(
                 "github.com",
@@ -7212,12 +7593,13 @@ mod tests {
             )
             .await;
             assert!(result.is_ok());
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_get_by_uri_not_found() {
+        async fn test_get_by_uri_not_found() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -7248,8 +7630,8 @@ mod tests {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
-            config.save().unwrap();
-            config.save_keys().unwrap();
+            anyhow::Context::context(config.save(), "unwrap")?;
+            anyhow::Context::context(config.save_keys(), "unwrap")?;
 
             let result = get_by_uri(
                 "missing.com",
@@ -7265,10 +7647,12 @@ mod tests {
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("No item found with URI containing")
             );
+            Ok(())
         }
     }
 
@@ -7283,63 +7667,71 @@ mod tests {
         }
 
         #[test]
-        fn test_ensure_valid_token_errors_when_not_logged_in() {
+        fn test_ensure_valid_token_errors_when_not_logged_in() -> anyhow::Result<()> {
             let _guard = tokio_test::block_on(ENV_LOCK.lock());
             let mut config = Config::default();
-            let err =
+            let err = anyhow::Context::context(
                 tokio_test::block_on(ensure_valid_token(&mut config, HttpPolicy::AllowInsecure))
-                    .unwrap_err();
+                    .err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("Not logged in"));
+            Ok(())
         }
 
         #[test]
-        fn test_ensure_valid_token_returns_token_when_not_expired() {
+        fn test_ensure_valid_token_returns_token_when_not_expired() -> anyhow::Result<()> {
             let _guard = tokio_test::block_on(ENV_LOCK.lock());
             let mut config = Config {
                 access_token: Some("valid-token".to_string()),
                 token_expiry: Some(i64::MAX),
                 ..Default::default()
             };
-            let token =
-                tokio_test::block_on(ensure_valid_token(&mut config, HttpPolicy::AllowInsecure))
-                    .unwrap();
+            let token = anyhow::Context::context(
+                tokio_test::block_on(ensure_valid_token(&mut config, HttpPolicy::AllowInsecure)),
+                "unwrap",
+            )?;
             assert_eq!(token, "valid-token");
+            Ok(())
         }
 
         #[test]
-        fn test_token_needs_refresh_with_negative_expiry() {
+        fn test_token_needs_refresh_with_negative_expiry() -> anyhow::Result<()> {
             let config = Config {
                 token_expiry: Some(-1),
                 ..Default::default()
             };
 
-            assert!(token_needs_refresh(&config).unwrap());
+            assert!(token_needs_refresh(&config).context("unwrap")?);
+            Ok(())
         }
 
         #[test]
-        fn test_token_needs_refresh_with_min_expiry() {
+        fn test_token_needs_refresh_with_min_expiry() -> anyhow::Result<()> {
             let config = Config {
                 token_expiry: Some(i64::MIN),
                 ..Default::default()
             };
 
-            assert!(token_needs_refresh(&config).unwrap());
+            assert!(token_needs_refresh(&config).context("unwrap")?);
+            Ok(())
         }
 
         #[test]
-        fn test_token_needs_refresh_with_max_expiry() {
+        fn test_token_needs_refresh_with_max_expiry() -> anyhow::Result<()> {
             let config = Config {
                 token_expiry: Some(i64::MAX),
                 ..Default::default()
             };
 
-            assert!(!token_needs_refresh(&config).unwrap());
+            assert!(!token_needs_refresh(&config).context("unwrap")?);
+            Ok(())
         }
 
         #[test]
-        fn test_ensure_valid_token_errors_when_expired_without_refresh() {
+        fn test_ensure_valid_token_errors_when_expired_without_refresh() -> anyhow::Result<()> {
             let _guard = tokio_test::block_on(ENV_LOCK.lock());
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mut config = Config {
@@ -7347,19 +7739,22 @@ mod tests {
                 token_expiry: Some(0),
                 ..Default::default()
             };
-            let err =
+            let err = anyhow::Context::context(
                 tokio_test::block_on(ensure_valid_token(&mut config, HttpPolicy::AllowInsecure))
-                    .unwrap_err();
+                    .err(),
+                "expected error",
+            )?;
             assert!(
                 err.to_string()
                     .contains("Token expired. Please login again.")
             );
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_ensure_valid_token_refreshes_successfully() {
+        async fn test_ensure_valid_token_refreshes_successfully() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -7386,19 +7781,22 @@ mod tests {
                 ..Default::default()
             };
 
-            let token = ensure_valid_token(&mut config, HttpPolicy::AllowInsecure) // secrets-ignore: test fixture
-                .await
-                .unwrap(); // secrets-ignore: test fixture
+            let token = anyhow::Context::context(
+                ensure_valid_token(&mut config, HttpPolicy::AllowInsecure) // secrets-ignore: test fixture
+                    .await,
+                "unwrap",
+            )?; // secrets-ignore: test fixture
             assert_eq!(token, "new-token");
             assert_eq!(config.access_token, Some("new-token".to_string()));
             assert_eq!(config.refresh_token, Some("new-refresh".to_string()));
-            assert!(config.token_expiry.unwrap() > 0);
+            assert!(config.token_expiry.context("unwrap")? > 0);
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_ensure_valid_token_serializes_concurrent_refresh() {
+        async fn test_ensure_valid_token_serializes_concurrent_refresh() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -7429,7 +7827,7 @@ mod tests {
                 token_expiry: Some(0),
                 ..Default::default()
             };
-            expired.save().unwrap();
+            anyhow::Context::context(expired.save(), "unwrap")?;
 
             let mut first = expired.clone();
             let mut second = expired;
@@ -7438,18 +7836,19 @@ mod tests {
                 ensure_valid_token(&mut second, HttpPolicy::AllowInsecure)
             );
 
-            assert_eq!(first_token.unwrap(), "new-token");
-            assert_eq!(second_token.unwrap(), "new-token");
+            assert_eq!(first_token.context("unwrap")?, "new-token");
+            assert_eq!(second_token.context("unwrap")?, "new-token");
             assert_eq!(first.access_token, Some("new-token".to_string()));
             assert_eq!(second.access_token, Some("new-token".to_string()));
             assert_eq!(first.refresh_token, Some("new-refresh".to_string()));
             assert_eq!(second.refresh_token, Some("new-refresh".to_string()));
+            Ok(())
         }
 
         #[tokio::test]
-        async fn test_ensure_valid_token_refresh_failure() {
+        async fn test_ensure_valid_token_refresh_failure() -> anyhow::Result<()> {
             let _guard = ENV_LOCK.lock().await;
-            let temp_dir = tempfile::TempDir::new().unwrap();
+            let temp_dir = anyhow::Context::context(tempfile::TempDir::new(), "unwrap")?;
             let _config_dir_override = set_temp_config_dir(&temp_dir);
 
             let mock_server = MockServer::start().await;
@@ -7470,9 +7869,12 @@ mod tests {
                 ..Default::default()
             };
 
-            let err = ensure_valid_token(&mut config, HttpPolicy::AllowInsecure)
-                .await
-                .unwrap_err();
+            let err = anyhow::Context::context(
+                ensure_valid_token(&mut config, HttpPolicy::AllowInsecure)
+                    .await
+                    .err(),
+                "expected error",
+            )?;
             let display_chain = format!("{err:#}");
             assert!(
                 err.to_string()
@@ -7480,6 +7882,7 @@ mod tests {
             );
             assert!(display_chain.contains("Token refresh failed (401 Unauthorized)"));
             assert!(display_chain.contains("invalid_token"));
+            Ok(())
         }
     }
 
@@ -7488,10 +7891,13 @@ mod tests {
         use super::*;
         use crate::models::Cipher;
 
-        fn create_minimal_cipher(org_id: Option<&str>) -> Cipher {
-            Cipher {
-                id: CipherId::new("test".to_string()).unwrap(),
-                organization_id: org_id.map(|s| OrgId::new(s.to_string()).unwrap()),
+        fn create_minimal_cipher(org_id: Option<&str>) -> anyhow::Result<Cipher> {
+            Ok(Cipher {
+                id: CipherId::new("test".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                organization_id: org_id
+                    .map(|s| OrgId::new(s.to_string()))
+                    .transpose()
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
                 deleted_date: None,
                 name: None,
                 notes: None,
@@ -7505,11 +7911,11 @@ mod tests {
                     totp: None,
                     uris: None,
                 })),
-            }
+            })
         }
 
         #[test]
-        fn test_get_cipher_keys_user_cipher() {
+        fn test_get_cipher_keys_user_cipher() -> anyhow::Result<()> {
             let user_keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
 
             let config = Config {
@@ -7517,13 +7923,14 @@ mod tests {
                 ..Default::default()
             };
 
-            let cipher = create_minimal_cipher(None);
-            let keys = get_cipher_keys(&config, &cipher).unwrap();
+            let cipher = create_minimal_cipher(None)?;
+            let keys = anyhow::Context::context(get_cipher_keys(&config, &cipher), "unwrap")?;
             assert_eq!(*keys.enc_key_bytes(), *user_keys.enc_key_bytes());
+            Ok(())
         }
 
         #[test]
-        fn test_get_cipher_keys_org_cipher() {
+        fn test_get_cipher_keys_org_cipher() -> anyhow::Result<()> {
             let user_keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
             let org_keys = CryptoKeys::from_key_bytes([3u8; 32], [4u8; 32]);
 
@@ -7531,17 +7938,19 @@ mod tests {
                 crypto_keys: Some(user_keys),
                 ..Default::default()
             };
-            config
-                .org_crypto_keys
-                .insert(OrgId::new("org-123".to_string()).unwrap(), org_keys.clone());
+            config.org_crypto_keys.insert(
+                OrgId::new("org-123".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
+                org_keys.clone(),
+            );
 
-            let cipher = create_minimal_cipher(Some("org-123"));
-            let keys = get_cipher_keys(&config, &cipher).unwrap();
+            let cipher = create_minimal_cipher(Some("org-123"))?;
+            let keys = anyhow::Context::context(get_cipher_keys(&config, &cipher), "unwrap")?;
             assert_eq!(*keys.enc_key_bytes(), *org_keys.enc_key_bytes());
+            Ok(())
         }
 
         #[test]
-        fn test_get_cipher_keys_missing_org_keys() {
+        fn test_get_cipher_keys_missing_org_keys() -> anyhow::Result<()> {
             let user_keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
 
             let config = Config {
@@ -7549,30 +7958,34 @@ mod tests {
                 ..Default::default()
             };
 
-            let cipher = create_minimal_cipher(Some("nonexistent-org"));
+            let cipher = create_minimal_cipher(Some("nonexistent-org"))?;
             let result = get_cipher_keys(&config, &cipher);
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Organization key not available")
             );
+            Ok(())
         }
 
         #[test]
-        fn test_get_cipher_keys_no_keys_at_all() {
+        fn test_get_cipher_keys_no_keys_at_all() -> anyhow::Result<()> {
             let config = Config::default();
 
-            let cipher = create_minimal_cipher(None);
+            let cipher = create_minimal_cipher(None)?;
             let result = get_cipher_keys(&config, &cipher);
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("No decryption keys")
             );
+            Ok(())
         }
     }
 
@@ -7608,7 +8021,7 @@ mod tests {
         }
 
         #[test]
-        fn test_resolve_component_errors_for_missing_standard_field() {
+        fn test_resolve_component_errors_for_missing_standard_field() -> anyhow::Result<()> {
             let output = CipherOutput {
                 username: None,
                 ssh_public_key: None,
@@ -7617,42 +8030,59 @@ mod tests {
                 ..sample_output()
             };
 
-            let err = resolve_component(&output, "username").unwrap_err();
+            let err = anyhow::Context::context(
+                resolve_component(&output, "username").err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("Item has no username"));
+            Ok(())
         }
 
         #[test]
-        fn test_resolve_component_errors_for_unknown_custom_field() {
-            let err = resolve_component(&sample_output(), "missing-field").unwrap_err();
+        fn test_resolve_component_errors_for_unknown_custom_field() -> anyhow::Result<()> {
+            let err = anyhow::Context::context(
+                resolve_component(&sample_output(), "missing-field").err(),
+                "expected error",
+            )?;
             assert!(
                 err.to_string()
                     .contains("Item has no component 'missing-field'")
             );
+            Ok(())
         }
 
         #[test]
-        fn test_format_list_output_json() {
+        fn test_format_list_output_json() -> anyhow::Result<()> {
             let output = sample_output();
-            let out = format_list_output(&[output], ListOutputMode::Json).unwrap();
+            let out = anyhow::Context::context(
+                format_list_output(&[output], ListOutputMode::Json),
+                "unwrap",
+            )?;
 
             assert_eq!(out.len(), 1);
             assert!(out[0].starts_with('['));
             assert!(out[0].contains("\"id\": \"cipher-1\""));
             assert!(out[0].contains("\"type\": \"login\""));
             assert!(out[0].contains("\"name\": \"My App\""));
+            Ok(())
         }
 
         #[test]
-        fn test_format_list_output_json_empty_array() {
-            let out = format_list_output(&[], ListOutputMode::Json).unwrap();
+        fn test_format_list_output_json_empty_array() -> anyhow::Result<()> {
+            let out =
+                anyhow::Context::context(format_list_output(&[], ListOutputMode::Json), "unwrap")?;
 
             assert_eq!(out, vec!["[]"]);
+            Ok(())
         }
 
         #[test]
-        fn test_format_list_output_plain_env_vars() {
+        fn test_format_list_output_plain_env_vars() -> anyhow::Result<()> {
             let output = sample_output();
-            let out = format_list_output(&[output], ListOutputMode::Plain).unwrap();
+            let out = anyhow::Context::context(
+                format_list_output(&[output], ListOutputMode::Plain),
+                "unwrap",
+            )?;
 
             assert_eq!(
                 out,
@@ -7664,10 +8094,11 @@ mod tests {
                     "MY_APP_REGION".to_string(),
                 ]
             );
+            Ok(())
         }
 
         #[test]
-        fn test_format_list_output_plain_env_vars_with_grouped_parents() {
+        fn test_format_list_output_plain_env_vars_with_grouped_parents() -> anyhow::Result<()> {
             let mut first = sample_output();
             first.name = "GitHub".to_string();
             let mut second = sample_output();
@@ -7676,7 +8107,10 @@ mod tests {
             second.password = None;
             second.fields = None;
 
-            let out = format_list_output(&[first, second], ListOutputMode::Plain).unwrap();
+            let out = anyhow::Context::context(
+                format_list_output(&[first, second], ListOutputMode::Plain),
+                "unwrap",
+            )?;
 
             assert_eq!(
                 out,
@@ -7690,10 +8124,11 @@ mod tests {
                     "MY_NOTE_USERNAME".to_string(),
                 ]
             );
+            Ok(())
         }
 
         #[test]
-        fn test_format_list_output_plain_env_vars_includes_ssh_fields() {
+        fn test_format_list_output_plain_env_vars_includes_ssh_fields() -> anyhow::Result<()> {
             let output = CipherOutput {
                 username: None,
                 password: None,
@@ -7707,7 +8142,10 @@ mod tests {
                 ..sample_output()
             };
 
-            let out = format_list_output(&[output], ListOutputMode::Plain).unwrap();
+            let out = anyhow::Context::context(
+                format_list_output(&[output], ListOutputMode::Plain),
+                "unwrap",
+            )?;
 
             assert_eq!(
                 out,
@@ -7717,10 +8155,12 @@ mod tests {
                     "MY_APP_SSH_FINGERPRINT".to_string(),
                 ]
             );
+            Ok(())
         }
 
         #[test]
-        fn test_format_list_output_plain_env_names_match_cipher_to_env_vars() {
+        fn test_format_list_output_plain_env_names_match_cipher_to_env_vars() -> anyhow::Result<()>
+        {
             // Regression: list env output must print only the env-var NAMES in the
             // exact order cipher_to_env_vars produces them, with blank-line
             // separators between ciphers. Guards name ordering/presence if
@@ -7736,8 +8176,10 @@ mod tests {
                 hidden: true,
             }]);
 
-            let out = format_list_output(&[first.clone(), second.clone()], ListOutputMode::Plain)
-                .unwrap();
+            let out = anyhow::Context::context(
+                format_list_output(&[first.clone(), second.clone()], ListOutputMode::Plain),
+                "unwrap",
+            )?;
 
             let mut expected: Vec<String> = Vec::new();
             for (idx, output) in [&first, &second].iter().enumerate() {
@@ -7752,6 +8194,7 @@ mod tests {
                 }
             }
             assert_eq!(out, expected);
+            Ok(())
         }
 
         #[test]
@@ -7875,73 +8318,110 @@ mod tests {
         }
 
         #[test]
-        fn test_write_interpolated_output_writes_to_file() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_write_interpolated_output_writes_to_file() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let path = temp_dir.path().join("config.yml");
 
-            write_interpolated_output("rendered: true\n", Some(path.to_str().unwrap())).unwrap();
+            write_interpolated_output(
+                "rendered: true\n",
+                Some(anyhow::Context::context(path.to_str(), "utf8 path")?),
+            )?;
 
-            assert_eq!(fs::read_to_string(path).unwrap(), "rendered: true\n");
+            assert_eq!(
+                fs::read_to_string(path).context("unwrap")?,
+                "rendered: true\n"
+            );
+            Ok(())
         }
 
         #[test]
-        fn test_write_interpolated_output_replaces_existing_file_atomically() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_write_interpolated_output_replaces_existing_file_atomically() -> anyhow::Result<()>
+        {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let path = temp_dir.path().join("config.yml");
-            fs::write(&path, "rendered: false\n").unwrap();
+            anyhow::Context::context(fs::write(&path, "rendered: false\n"), "unwrap")?;
 
-            write_interpolated_output("rendered: true\n", Some(path.to_str().unwrap())).unwrap();
+            write_interpolated_output(
+                "rendered: true\n",
+                Some(anyhow::Context::context(path.to_str(), "utf8 path")?),
+            )?;
 
-            assert_eq!(fs::read_to_string(&path).unwrap(), "rendered: true\n");
-            let leftovers: Vec<_> = fs::read_dir(temp_dir.path())
-                .unwrap()
-                .filter_map(std::result::Result::ok)
-                .map(|entry| entry.file_name())
-                .filter(|name| name.to_string_lossy().contains(".tmp"))
-                .collect();
+            assert_eq!(
+                fs::read_to_string(&path).context("unwrap")?,
+                "rendered: true\n"
+            );
+            let leftovers: Vec<_> =
+                anyhow::Context::context(fs::read_dir(temp_dir.path()), "unwrap")?
+                    .filter_map(std::result::Result::ok)
+                    .map(|entry| entry.file_name())
+                    .filter(|name| name.to_string_lossy().contains(".tmp"))
+                    .collect();
             assert!(
                 leftovers.is_empty(),
                 "temporary files left behind: {leftovers:?}"
             );
+
+            Ok(())
         }
 
         #[test]
-        fn test_write_interpolated_output_can_replace_input_path_after_read() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_write_interpolated_output_can_replace_input_path_after_read() -> anyhow::Result<()>
+        {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let path = temp_dir.path().join("config.yml");
-            fs::write(&path, "source: ((MyLogin.username))\n").unwrap();
-            let rendered = fs::read_to_string(&path)
-                .unwrap()
+            anyhow::Context::context(fs::write(&path, "source: ((MyLogin.username))\n"), "unwrap")?;
+            let rendered = anyhow::Context::context(fs::read_to_string(&path), "unwrap")?
                 .replace("((MyLogin.username))", "myuser");
 
-            write_interpolated_output(&rendered, Some(path.to_str().unwrap())).unwrap();
+            write_interpolated_output(
+                &rendered,
+                Some(anyhow::Context::context(path.to_str(), "utf8 path")?),
+            )?;
 
-            assert_eq!(fs::read_to_string(&path).unwrap(), "source: myuser\n");
+            assert_eq!(
+                fs::read_to_string(&path).context("unwrap")?,
+                "source: myuser\n"
+            );
+            Ok(())
         }
 
         #[test]
-        fn test_write_interpolated_output_reports_write_failure_context() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_write_interpolated_output_reports_write_failure_context() -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let path = temp_dir.path().join("missing").join("config.yml");
 
-            let err = write_interpolated_output("rendered: true\n", Some(path.to_str().unwrap()))
-                .expect_err("write should fail when parent directory is absent");
+            let err = anyhow::Context::context(
+                write_interpolated_output(
+                    "rendered: true\n",
+                    Some(anyhow::Context::context(path.to_str(), "unwrap")?),
+                )
+                .err(),
+                "write should fail when parent directory is absent",
+            )?;
 
             assert!(
                 err.to_string()
                     .contains("Failed to write interpolated output to")
             );
             assert!(err.to_string().contains("missing/config.yml"));
+            Ok(())
         }
 
         #[test]
-        fn test_write_interpolated_output_cleans_temp_file_and_reports_rename_error() {
-            let temp_dir = TempDir::new().unwrap();
+        fn test_write_interpolated_output_cleans_temp_file_and_reports_rename_error()
+        -> anyhow::Result<()> {
+            let temp_dir = anyhow::Context::context(TempDir::new(), "unwrap")?;
             let path = temp_dir.path().join("existing-directory");
-            fs::create_dir(&path).unwrap();
+            anyhow::Context::context(fs::create_dir(&path), "unwrap")?;
 
-            let err = write_interpolated_output("rendered: true\n", Some(path.to_str().unwrap()))
-                .expect_err("rename onto an existing directory must fail");
+            let err = anyhow::Context::context(
+                write_interpolated_output(
+                    "rendered: true\n",
+                    Some(anyhow::Context::context(path.to_str(), "unwrap")?),
+                )
+                .err(),
+                "rename onto an existing directory must fail",
+            )?;
 
             assert!(
                 err.to_string()
@@ -7952,31 +8432,36 @@ mod tests {
                 "rename failure must not retry as a temp-file collision: {err:#}"
             );
 
-            let leftovers: Vec<_> = fs::read_dir(temp_dir.path())
-                .unwrap()
-                .filter_map(std::result::Result::ok)
-                .map(|entry| entry.file_name())
-                .filter(|name| name.to_string_lossy().contains(".tmp"))
-                .collect();
+            let leftovers: Vec<_> =
+                anyhow::Context::context(fs::read_dir(temp_dir.path()), "unwrap")?
+                    .filter_map(std::result::Result::ok)
+                    .map(|entry| entry.file_name())
+                    .filter(|name| name.to_string_lossy().contains(".tmp"))
+                    .collect();
             assert!(
                 leftovers.is_empty(),
                 "temporary files left behind after failed rename: {leftovers:?}"
             );
+            Ok(())
         }
 
         #[test]
-        fn test_format_unmatched_placeholder_warning_deduplicates_and_sorts() {
-            let warning = format_unmatched_placeholder_warning(&[
-                "((beta.password))".to_string(),
-                "((alpha.username))".to_string(),
-                "((beta.password))".to_string(),
-            ])
-            .unwrap();
+        fn test_format_unmatched_placeholder_warning_deduplicates_and_sorts() -> anyhow::Result<()>
+        {
+            let warning = anyhow::Context::context(
+                format_unmatched_placeholder_warning(&[
+                    "((beta.password))".to_string(),
+                    "((alpha.username))".to_string(),
+                    "((beta.password))".to_string(),
+                ]),
+                "unwrap",
+            )?;
 
             assert_eq!(
                 warning,
                 "Unmatched placeholders left unchanged:\n((alpha.username))\n((beta.password))"
             );
+            Ok(())
         }
 
         #[test]
@@ -8009,27 +8494,37 @@ mod tests {
         }
 
         #[test]
-        fn test_format_cipher_output_json() {
+        fn test_format_cipher_output_json() -> anyhow::Result<()> {
             let output = sample_output();
-            let json = format_cipher_output(&output, OutputFormat::Json).unwrap();
+            let json = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Json),
+                "unwrap",
+            )?;
             assert!(json.contains("\"id\": \"cipher-1\""));
             assert!(json.contains("\"type\": \"login\""));
             assert!(json.contains("\"name\": \"My App\""));
             assert!(json.contains("\"username\": \"user\""));
+
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_env() {
+        fn test_format_cipher_output_env() -> anyhow::Result<()> {
             let output = sample_output();
-            let env = format_cipher_output(&output, OutputFormat::Env).unwrap();
+            let env = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Env),
+                "unwrap",
+            )?;
             assert!(env.contains("export MY_APP_URI='https://example.com'\n"));
             assert!(env.contains("export MY_APP_USERNAME='user'\n"));
             assert!(env.contains("export MY_APP_PASSWORD='pass'\n"));
             assert!(env.contains("export MY_APP_API_TOKEN='tok-123'\n"));
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_env_uses_portable_names_for_edge_cases() {
+        fn test_format_cipher_output_env_uses_portable_names_for_edge_cases() -> anyhow::Result<()>
+        {
             let output = CipherOutput {
                 name: "123 café !!!".to_string(),
                 fields: Some(vec![FieldOutput {
@@ -8040,15 +8535,20 @@ mod tests {
                 ..sample_output()
             };
 
-            let env = format_cipher_output(&output, OutputFormat::Env).unwrap();
+            let env = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Env),
+                "unwrap",
+            )?;
 
             assert!(env.contains("export ITEM_123_CAF_USERNAME='user'\n"));
             assert!(env.contains("export ITEM_123_CAF_ITEM_9_TOKEN='tok-123'\n"));
+            Ok(())
         }
 
         #[test]
         #[cfg(unix)]
-        fn test_format_cipher_output_env_edge_names_round_trip_through_shell() {
+        fn test_format_cipher_output_env_edge_names_round_trip_through_shell() -> anyhow::Result<()>
+        {
             let cases = [
                 ("123 app", "ITEM_123_APP_PASSWORD"),
                 ("日本語", "ITEM_PASSWORD"),
@@ -8064,18 +8564,25 @@ mod tests {
                     fields: None,
                     ..sample_output()
                 };
-                let env = format_cipher_output(&output, OutputFormat::Env).unwrap();
+                let env = anyhow::Context::context(
+                    format_cipher_output(&output, OutputFormat::Env),
+                    "unwrap",
+                )?;
                 let script = format!("{env}\nprintf %s \"${env_name}\"");
 
-                let output = Command::new("sh").arg("-c").arg(script).output().unwrap();
+                let output = anyhow::Context::context(
+                    Command::new("sh").arg("-c").arg(script).output(),
+                    "unwrap",
+                )?;
 
                 assert!(output.status.success());
                 assert_eq!(output.stdout, format!("{item_name} secret").as_bytes());
             }
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_env_shell_quotes_sensitive_values() {
+        fn test_format_cipher_output_env_shell_quotes_sensitive_values() -> anyhow::Result<()> {
             let output = CipherOutput {
                 password: Some("double \" dollar $ backslash \\ backtick `".to_string()),
                 notes: Some("line one\nline two\rline three".to_string()),
@@ -8087,7 +8594,10 @@ mod tests {
                 ..sample_output()
             };
 
-            let env = format_cipher_output(&output, OutputFormat::Env).unwrap();
+            let env = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Env),
+                "unwrap",
+            )?;
 
             assert!(
                 env.contains(
@@ -8095,35 +8605,44 @@ mod tests {
                 )
             );
             assert!(env.contains("export MY_APP_QUOTE='can'\\''t stop'\n"));
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_env_preserves_multiline_values() {
+        fn test_format_cipher_output_env_preserves_multiline_values() -> anyhow::Result<()> {
             let output = CipherOutput {
                 password: Some("line one\nline two\rline three".to_string()),
                 fields: None,
                 ..sample_output()
             };
 
-            let env = format_cipher_output(&output, OutputFormat::Env).unwrap();
+            let env = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Env),
+                "unwrap",
+            )?;
 
             assert!(env.contains("export MY_APP_PASSWORD='line one\nline two\rline three'\n"));
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_env_rejects_nul_values() {
+        fn test_format_cipher_output_env_rejects_nul_values() -> anyhow::Result<()> {
             let output = CipherOutput {
                 password: Some("before\0after".to_string()),
                 fields: None,
                 ..sample_output()
             };
 
-            let err = format_cipher_output(&output, OutputFormat::Env).unwrap_err();
+            let err = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Env).err(),
+                "expected error",
+            )?;
 
             assert!(
                 err.to_string()
                     .contains("env output cannot represent values containing NUL bytes")
             );
+            Ok(())
         }
 
         #[test]
@@ -8141,44 +8660,65 @@ mod tests {
         }
 
         #[test]
-        fn test_format_cipher_output_value() {
+        fn test_format_cipher_output_value() -> anyhow::Result<()> {
             let output = sample_output();
-            let value = format_cipher_output(&output, OutputFormat::Value).unwrap();
+            let value = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Value),
+                "unwrap",
+            )?;
             assert_eq!(value, "pass");
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_password_alias() {
+        fn test_format_cipher_output_password_alias() -> anyhow::Result<()> {
             let output = sample_output();
-            let value = format_cipher_output(&output, OutputFormat::Password).unwrap();
+            let value = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Password),
+                "unwrap",
+            )?;
             assert_eq!(value, "pass");
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_username() {
+        fn test_format_cipher_output_username() -> anyhow::Result<()> {
             let output = sample_output();
-            let value = format_cipher_output(&output, OutputFormat::Username).unwrap();
+            let value = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Username),
+                "unwrap",
+            )?;
             assert_eq!(value, "user");
+
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_missing_password() {
+        fn test_format_cipher_output_missing_password() -> anyhow::Result<()> {
             let output = CipherOutput {
                 password: None,
                 ..sample_output()
             };
-            let err = format_cipher_output(&output, OutputFormat::Value).unwrap_err();
+            let err = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Value).err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("Item has no password"));
+            Ok(())
         }
 
         #[test]
-        fn test_format_cipher_output_missing_username() {
+        fn test_format_cipher_output_missing_username() -> anyhow::Result<()> {
             let output = CipherOutput {
                 username: None,
                 ..sample_output()
             };
-            let err = format_cipher_output(&output, OutputFormat::Username).unwrap_err();
+            let err = anyhow::Context::context(
+                format_cipher_output(&output, OutputFormat::Username).err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("Item has no username"));
+            Ok(())
         }
     }
 
@@ -8186,31 +8726,38 @@ mod tests {
         use super::*;
 
         #[test]
-        fn allows_plaintext_json_when_stdout_is_terminal() {
+        fn allows_plaintext_json_when_stdout_is_terminal() -> anyhow::Result<()> {
             let opts = CommandOptions {
                 json_stdout_is_terminal: true,
                 ..Default::default()
             };
 
-            ensure_plaintext_json_allowed(&opts).unwrap();
+            anyhow::Context::context(ensure_plaintext_json_allowed(&opts), "unwrap")?;
+            Ok(())
         }
 
         #[test]
-        fn rejects_plaintext_json_when_stdout_is_captured_without_opt_in() {
-            let err = ensure_plaintext_json_allowed(&CommandOptions::default()).unwrap_err();
+        fn rejects_plaintext_json_when_stdout_is_captured_without_opt_in() -> anyhow::Result<()> {
+            let err = anyhow::Context::context(
+                ensure_plaintext_json_allowed(&CommandOptions::default()).err(),
+                "expected error",
+            )?;
 
             assert!(err.to_string().contains("Plaintext JSON output"));
             assert!(err.to_string().contains("--allow-plaintext-json"));
+            Ok(())
         }
 
         #[test]
-        fn allows_plaintext_json_when_non_interactive_output_is_explicitly_enabled() {
+        fn allows_plaintext_json_when_non_interactive_output_is_explicitly_enabled()
+        -> anyhow::Result<()> {
             let opts = CommandOptions {
                 allow_plaintext_json: PlaintextJsonPolicy::Allow,
                 ..Default::default()
             };
 
-            ensure_plaintext_json_allowed(&opts).unwrap();
+            anyhow::Context::context(ensure_plaintext_json_allowed(&opts), "unwrap")?;
+            Ok(())
         }
     }
 
@@ -8218,27 +8765,41 @@ mod tests {
         use super::*;
 
         #[test]
-        fn rejects_zero_expires_in() {
-            let err = token_expiry_from_lifetime(1_000_000, 0).unwrap_err();
+        fn rejects_zero_expires_in() -> anyhow::Result<()> {
+            let err = anyhow::Context::context(
+                token_expiry_from_lifetime(1_000_000, 0).err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("expires_in must be positive"));
+            Ok(())
         }
 
         #[test]
-        fn rejects_negative_expires_in() {
-            let err = token_expiry_from_lifetime(1_000_000, -1).unwrap_err();
+        fn rejects_negative_expires_in() -> anyhow::Result<()> {
+            let err = anyhow::Context::context(
+                token_expiry_from_lifetime(1_000_000, -1).err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("expires_in must be positive"));
+            Ok(())
         }
 
         #[test]
-        fn rejects_overflowing_expires_in() {
-            let err = token_expiry_from_lifetime(i64::MAX, 1).unwrap_err();
+        fn rejects_overflowing_expires_in() -> anyhow::Result<()> {
+            let err = anyhow::Context::context(
+                token_expiry_from_lifetime(i64::MAX, 1).err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("expires_in is too large"));
+            Ok(())
         }
 
         #[test]
-        fn returns_valid_expiry() {
-            let expiry = token_expiry_from_lifetime(1_000, 3600).unwrap();
+        fn returns_valid_expiry() -> anyhow::Result<()> {
+            let expiry =
+                anyhow::Context::context(token_expiry_from_lifetime(1_000, 3600), "unwrap")?;
             assert_eq!(expiry, 4_600);
+            Ok(())
         }
     }
 
@@ -8246,9 +8807,10 @@ mod tests {
         use super::*;
 
         #[test]
-        fn returns_false_when_no_expiry_set() {
+        fn returns_false_when_no_expiry_set() -> anyhow::Result<()> {
             let config = Config::default();
-            assert!(!token_needs_refresh(&config).unwrap());
+            assert!(!token_needs_refresh(&config).context("unwrap")?);
+            Ok(())
         }
     }
 
@@ -8256,9 +8818,9 @@ mod tests {
         use super::*;
         use crate::models::Cipher;
 
-        fn minimal_cipher(id: &str) -> Cipher {
-            Cipher {
-                id: CipherId::new(id.to_string()).unwrap(),
+        fn minimal_cipher(id: &str) -> anyhow::Result<Cipher> {
+            Ok(Cipher {
+                id: CipherId::new(id.to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: None,
@@ -8273,7 +8835,7 @@ mod tests {
                     totp: None,
                     uris: None,
                 })),
-            }
+            })
         }
 
         #[test]
@@ -8284,34 +8846,35 @@ mod tests {
         }
 
         #[test]
-        fn returns_none_when_predicate_never_matches() {
+        fn returns_none_when_predicate_never_matches() -> anyhow::Result<()> {
             let keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
             let config = Config {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
 
-            let cipher = minimal_cipher("test-id");
+            let cipher = minimal_cipher("test-id")?;
             let result = find_cipher_output(&[cipher], &config, |_| false, |_| true);
             assert!(result.is_none());
+            Ok(())
         }
 
         #[test]
-        fn returns_some_when_cipher_matches() {
+        fn returns_some_when_cipher_matches() -> anyhow::Result<()> {
             let keys = CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32]);
             let encrypted_name =
                 crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                     b"Test App",
                     keys.enc_key_bytes(),
                     keys.mac_key_bytes(),
-                );
+                )?;
             let config = Config {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
 
             let cipher = Cipher {
-                id: CipherId::new("test-id".to_string()).unwrap(),
+                id: CipherId::new("test-id".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 name: Some(encrypted_name),
                 organization_id: None,
                 deleted_date: None,
@@ -8329,30 +8892,35 @@ mod tests {
             };
             let result = find_cipher_output(&[cipher], &config, |_output| true, |_c| true);
             assert!(result.is_some());
-            assert_eq!(result.unwrap().name, "Test App");
+            assert_eq!(result.context("unwrap")?.name, "Test App");
+            Ok(())
         }
 
         #[test]
-        fn skips_ciphers_that_fail_filter() {
+        fn skips_ciphers_that_fail_filter() -> anyhow::Result<()> {
             let keys = CryptoKeys::from_key_bytes([1u8; 32], [2u8; 32]);
             let config = Config {
                 crypto_keys: Some(keys),
                 ..Default::default()
             };
 
-            let cipher = minimal_cipher("test-id");
+            let cipher = minimal_cipher("test-id")?;
             let result = find_cipher_output(&[cipher], &config, |_| true, |_| false);
             assert!(result.is_none());
+
+            Ok(())
         }
 
         #[test]
-        fn skips_ciphers_whose_keys_cannot_be_resolved() {
+        fn skips_ciphers_whose_keys_cannot_be_resolved() -> anyhow::Result<()> {
             let config = Config::default();
-            let mut cipher = minimal_cipher("org-cipher");
-            cipher.organization_id = Some(OrgId::new("missing-org".to_string()).unwrap());
+            let mut cipher = minimal_cipher("org-cipher")?;
+            cipher.organization_id =
+                Some(OrgId::new("missing-org".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?);
 
             let result = find_cipher_output(&[cipher], &config, |_| true, |_| true);
             assert!(result.is_none());
+            Ok(())
         }
     }
 
@@ -8364,7 +8932,7 @@ mod tests {
             CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32])
         }
 
-        fn encrypted_uri(keys: &CryptoKeys, uri: &str) -> String {
+        fn encrypted_uri(keys: &CryptoKeys, uri: &str) -> anyhow::Result<String> {
             crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 uri.as_bytes(),
                 keys.enc_key_bytes(),
@@ -8372,9 +8940,9 @@ mod tests {
             )
         }
 
-        fn cipher_with_login_uris(keys: &CryptoKeys, uris: &[&str]) -> Cipher {
-            Cipher {
-                id: CipherId::new("cipher-1".to_string()).unwrap(),
+        fn cipher_with_login_uris(keys: &CryptoKeys, uris: &[&str]) -> anyhow::Result<Cipher> {
+            Ok(Cipher {
+                id: CipherId::new("cipher-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: None,
@@ -8389,28 +8957,31 @@ mod tests {
                     totp: None,
                     uris: Some(
                         uris.iter()
-                            .map(|u| UriData {
-                                uri: Some(encrypted_uri(keys, u)),
-                                r#match: None,
+                            .map(|u| {
+                                Ok(UriData {
+                                    uri: Some(encrypted_uri(keys, u)?),
+                                    r#match: None,
+                                })
                             })
-                            .collect(),
+                            .collect::<anyhow::Result<Vec<_>>>()?,
                     ),
                 })),
-            }
+            })
         }
 
         #[test]
-        fn matches_uri_through_login_uris() {
+        fn matches_uri_through_login_uris() -> anyhow::Result<()> {
             let keys = keys();
-            let cipher = cipher_with_login_uris(&keys, &["https://example.com/login"]);
+            let cipher = cipher_with_login_uris(&keys, &["https://example.com/login"])?;
             assert!(cipher_uri_matches("example.com", &keys, &cipher));
+            Ok(())
         }
 
         #[test]
-        fn returns_false_when_no_uris_present() {
+        fn returns_false_when_no_uris_present() -> anyhow::Result<()> {
             let keys = keys();
             let cipher = Cipher {
-                id: CipherId::new("cipher-1".to_string()).unwrap(),
+                id: CipherId::new("cipher-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
                 name: None,
@@ -8427,51 +8998,58 @@ mod tests {
                 })),
             };
             assert!(!cipher_uri_matches("anything", &keys, &cipher));
+            Ok(())
         }
 
         #[test]
-        fn uri_match_is_case_insensitive() {
+        fn uri_match_is_case_insensitive() -> anyhow::Result<()> {
             let keys = keys();
-            let cipher = cipher_with_login_uris(&keys, &["https://EXAMPLE.COM/Login"]);
+            let cipher = cipher_with_login_uris(&keys, &["https://EXAMPLE.COM/Login"])?;
             assert!(cipher_uri_matches("example.com", &keys, &cipher));
+            Ok(())
         }
 
         #[test]
-        fn does_not_match_suffix_lookalike_host() {
+        fn does_not_match_suffix_lookalike_host() -> anyhow::Result<()> {
             let keys = keys();
-            let cipher = cipher_with_login_uris(&keys, &["https://example.com.evil.org/login"]);
+            let cipher = cipher_with_login_uris(&keys, &["https://example.com.evil.org/login"])?;
             assert!(!cipher_uri_matches("example.com", &keys, &cipher));
+            Ok(())
         }
 
         #[test]
-        fn does_not_match_embedded_lookalike_host() {
+        fn does_not_match_embedded_lookalike_host() -> anyhow::Result<()> {
             let keys = keys();
-            let cipher = cipher_with_login_uris(&keys, &["https://notexample.com/login"]);
+            let cipher = cipher_with_login_uris(&keys, &["https://notexample.com/login"])?;
             assert!(!cipher_uri_matches("example.com", &keys, &cipher));
+            Ok(())
         }
 
         #[test]
-        fn matches_subdomain_of_query_host() {
+        fn matches_subdomain_of_query_host() -> anyhow::Result<()> {
             let keys = keys();
-            let cipher = cipher_with_login_uris(&keys, &["https://api.example.com/login"]);
+            let cipher = cipher_with_login_uris(&keys, &["https://api.example.com/login"])?;
             assert!(cipher_uri_matches("example.com", &keys, &cipher));
+            Ok(())
         }
 
         #[test]
-        fn matches_query_with_path_when_host_equals() {
+        fn matches_query_with_path_when_host_equals() -> anyhow::Result<()> {
             let keys = keys();
-            let cipher = cipher_with_login_uris(&keys, &["https://example.com/login"]);
+            let cipher = cipher_with_login_uris(&keys, &["https://example.com/login"])?;
             assert!(cipher_uri_matches("example.com/login", &keys, &cipher));
+            Ok(())
         }
 
         #[test]
-        fn query_with_username_at_host_is_not_treated_as_lookalike_match() {
+        fn query_with_username_at_host_is_not_treated_as_lookalike_match() -> anyhow::Result<()> {
             let keys = keys();
-            let cipher = cipher_with_login_uris(&keys, &["https://Second.Example.com/login"]);
+            let cipher = cipher_with_login_uris(&keys, &["https://Second.Example.com/login"])?;
             // A bare `user@host` (no scheme) is a username-style search, not a
             // URI, so it must not be parsed down to `example.com` and match a
             // subdomain host.
             assert!(!cipher_uri_matches("CASEUSER@EXAMPLE.COM", &keys, &cipher));
+            Ok(())
         }
     }
 
@@ -8483,7 +9061,7 @@ mod tests {
             CryptoKeys::from_key_bytes([0x42u8; 32], [0x43u8; 32])
         }
 
-        fn encrypted_uri(keys: &CryptoKeys, uri: &str) -> String {
+        fn encrypted_uri(keys: &CryptoKeys, uri: &str) -> anyhow::Result<String> {
             crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
                 uri.as_bytes(),
                 keys.enc_key_bytes(),
@@ -8491,12 +9069,12 @@ mod tests {
             )
         }
 
-        fn login_cipher_with_uri(id: &str, uri: &str, keys: &CryptoKeys) -> Cipher {
-            Cipher {
-                id: CipherId::new(id.to_string()).unwrap(),
+        fn login_cipher_with_uri(id: &str, uri: &str, keys: &CryptoKeys) -> anyhow::Result<Cipher> {
+            Ok(Cipher {
+                id: CipherId::new(id.to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 organization_id: None,
                 deleted_date: None,
-                name: Some(encrypted_uri(keys, "Real Host")),
+                name: Some(encrypted_uri(keys, "Real Host")?),
                 notes: None,
                 folder_id: None,
                 collection_ids: Vec::new(),
@@ -8507,33 +9085,37 @@ mod tests {
                     password: None,
                     totp: None,
                     uris: Some(vec![UriData {
-                        uri: Some(encrypted_uri(keys, uri)),
+                        uri: Some(encrypted_uri(keys, uri)?),
                         r#match: None,
                     }]),
                 })),
-            }
+            })
         }
 
         #[test]
-        fn errors_when_no_ciphers_match_uri() {
+        fn errors_when_no_ciphers_match_uri() -> anyhow::Result<()> {
             let config = Config::default();
             let ciphers: Vec<Cipher> = vec![];
-            let err = find_cipher_output_by_uri(
-                &ciphers,
-                &config,
-                "missing.com",
-                |_| true,
-                CipherDecryptionProfile::full(),
-            )
-            .unwrap_err();
+            let err = anyhow::Context::context(
+                find_cipher_output_by_uri(
+                    &ciphers,
+                    &config,
+                    "missing.com",
+                    |_| true,
+                    CipherDecryptionProfile::full(),
+                )
+                .err(),
+                "expected error",
+            )?;
             assert!(
                 err.to_string()
                     .contains("No item found with URI containing")
             );
+            Ok(())
         }
 
         #[test]
-        fn does_not_select_lookalike_uri_cipher() {
+        fn does_not_select_lookalike_uri_cipher() -> anyhow::Result<()> {
             let keys = keys();
             let config = Config {
                 crypto_keys: Some(keys.clone()),
@@ -8544,31 +9126,35 @@ mod tests {
                 "cipher-lookalike",
                 "https://example.com.evil.org/login",
                 &keys,
-            );
+            )?;
 
-            let err = find_cipher_output_by_uri(
-                &[lookalike],
-                &config,
-                "example.com",
-                |_| true,
-                CipherDecryptionProfile::full(),
-            )
-            .unwrap_err();
+            let err = anyhow::Context::context(
+                find_cipher_output_by_uri(
+                    &[lookalike],
+                    &config,
+                    "example.com",
+                    |_| true,
+                    CipherDecryptionProfile::full(),
+                )
+                .err(),
+                "expected error",
+            )?;
             assert!(
                 err.to_string()
                     .contains("No item found with URI containing"),
                 "lookalike host should not be selected: {err}"
             );
+            Ok(())
         }
 
         #[test]
-        fn selects_exact_host_cipher() {
+        fn selects_exact_host_cipher() -> anyhow::Result<()> {
             let keys = keys();
             let config = Config {
                 crypto_keys: Some(keys.clone()),
                 ..Default::default()
             };
-            let cipher = login_cipher_with_uri("cipher-real", "https://example.com/login", &keys);
+            let cipher = login_cipher_with_uri("cipher-real", "https://example.com/login", &keys)?;
 
             let result = find_cipher_output_by_uri(
                 &[cipher],
@@ -8578,6 +9164,7 @@ mod tests {
                 CipherDecryptionProfile::full(),
             );
             assert!(result.is_ok());
+            Ok(())
         }
     }
 
@@ -8586,20 +9173,24 @@ mod tests {
         use crate::models::Collection;
 
         #[test]
-        fn errors_when_org_keys_unavailable_for_decrypted_name() {
+        fn errors_when_org_keys_unavailable_for_decrypted_name() -> anyhow::Result<()> {
             let config = Config::default();
             let collection = Collection {
-                id: CollectionId::new("col-1".to_string()).unwrap(),
+                id: CollectionId::new("col-1".to_string()).map_err(|e| anyhow::anyhow!("{e}"))?,
                 name: "2.encrypted-data".to_string(),
-                organization_id: OrgId::new("org-missing".to_string()).unwrap(),
+                organization_id: OrgId::new("org-missing".to_string())
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
             };
 
-            let err =
-                resolve_collection_id(&[collection], "display-name", None, &config).unwrap_err();
+            let err = anyhow::Context::context(
+                resolve_collection_id(&[collection], "display-name", None, &config).err(),
+                "expected error",
+            )?;
             assert!(
                 err.to_string()
                     .contains("Collection 'display-name' not found")
             );
+            Ok(())
         }
     }
 
@@ -8607,7 +9198,7 @@ mod tests {
         use super::*;
 
         #[test]
-        fn info_only_prints_env_var_names() {
+        fn info_only_prints_env_var_names() -> anyhow::Result<()> {
             let output = CipherOutput {
                 id: "cipher-1".to_string(),
                 cipher_type: "login".to_string(),
@@ -8624,11 +9215,12 @@ mod tests {
 
             let result = run_with_decrypted_outputs(vec![output], RunOutputMode::InfoOnly, &[]);
             assert!(result.is_ok());
-            assert_eq!(result.unwrap().exit_code(), 0);
+            assert_eq!(result.context("unwrap")?.exit_code(), 0);
+            Ok(())
         }
 
         #[test]
-        fn errors_when_no_command_and_not_info_only() {
+        fn errors_when_no_command_and_not_info_only() -> anyhow::Result<()> {
             let output = CipherOutput {
                 id: "cipher-1".to_string(),
                 cipher_type: "login".to_string(),
@@ -8643,9 +9235,12 @@ mod tests {
                 ssh_fingerprint: None,
             };
 
-            let err =
-                run_with_decrypted_outputs(vec![output], RunOutputMode::Inject, &[]).unwrap_err();
+            let err = anyhow::Context::context(
+                run_with_decrypted_outputs(vec![output], RunOutputMode::Inject, &[]).err(),
+                "expected error",
+            )?;
             assert!(err.to_string().contains("No command specified"));
+            Ok(())
         }
 
         #[test]
@@ -8689,26 +9284,30 @@ mod tests {
         }
 
         #[test]
-        fn rejects_collision_across_items_sanitizing_to_same_prefix() {
+        fn rejects_collision_across_items_sanitizing_to_same_prefix() -> anyhow::Result<()> {
             // "My App" and "my_app" both sanitize to MY_APP, so both produce
             // MY_APP_PASSWORD. run must refuse rather than let the child see
             // the wrong item's secret.
             let a = login_output("My App", Some("secret-a"), None);
             let b = login_output("my_app", Some("secret-b"), None);
 
-            let err = run_with_decrypted_outputs(vec![a, b], RunOutputMode::InfoOnly, &[])
-                .unwrap_err()
-                .to_string();
+            let err = anyhow::Context::context(
+                run_with_decrypted_outputs(vec![a, b], RunOutputMode::InfoOnly, &[]).err(),
+                "expected error",
+            )?
+            .to_string();
 
             assert!(
                 err.contains("Environment variable name collision"),
                 "unexpected error: {err}"
             );
             assert!(err.contains("MY_APP_PASSWORD"), "unexpected error: {err}");
+
+            Ok(())
         }
 
         #[test]
-        fn rejects_custom_field_colliding_with_reserved_subfield() {
+        fn rejects_custom_field_colliding_with_reserved_subfield() -> anyhow::Result<()> {
             // A custom field named "password" produces MY_APP_PASSWORD, which
             // collides with the reserved password subfield of the same item.
             let output = login_output(
@@ -8721,15 +9320,18 @@ mod tests {
                 }]),
             );
 
-            let err = run_with_decrypted_outputs(vec![output], RunOutputMode::InfoOnly, &[])
-                .unwrap_err()
-                .to_string();
+            let err = anyhow::Context::context(
+                run_with_decrypted_outputs(vec![output], RunOutputMode::InfoOnly, &[]).err(),
+                "expected error",
+            )?
+            .to_string();
 
             assert!(
                 err.contains("Environment variable name collision"),
                 "unexpected error: {err}"
             );
             assert!(err.contains("MY_APP_PASSWORD"), "unexpected error: {err}");
+            Ok(())
         }
 
         #[test]

@@ -141,10 +141,6 @@ const fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "accumulator bits are masked to <=255 before the u8 cast"
-)]
 fn decode_base32(value: &str) -> Result<Vec<u8>> {
     let mut output = Vec::with_capacity(value.len() * 5 / 8 + 1);
     let mut accumulator = 0_u32;
@@ -161,7 +157,9 @@ fn decode_base32(value: &str) -> Result<Vec<u8>> {
         bits += 5;
         if bits >= 8 {
             bits -= 8;
-            output.push((accumulator >> bits) as u8);
+            output.push(
+                u8::try_from(accumulator >> bits).context("Invalid Base32 TOTP accumulator")?,
+            );
             accumulator &= 1_u32.wrapping_shl(bits).wrapping_sub(1);
         }
     }
@@ -172,10 +170,6 @@ fn decode_base32(value: &str) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "TOTP counter and digest bytes fit the bounded u8/ u32 fields"
-)]
 fn generate_config(config: &TotpConfig, timestamp: u64) -> Result<String> {
     let counter = timestamp
         .checked_div(config.period)
@@ -197,10 +191,14 @@ fn generate_config(config: &TotpConfig, timestamp: u64) -> Result<String> {
         let mut value = code;
         let mut output = String::with_capacity(5);
         for _ in 0..5 {
+            let index = usize::try_from(value % u32::try_from(STEAM_ALPHABET.len())?)
+                .context("Steam alphabet index is out of range")?;
             output.push(char::from(
-                STEAM_ALPHABET[value as usize % STEAM_ALPHABET.len()],
+                *STEAM_ALPHABET
+                    .get(index)
+                    .context("Steam alphabet index is out of range")?,
             ));
-            value /= STEAM_ALPHABET.len() as u32;
+            value /= u32::try_from(STEAM_ALPHABET.len())?;
         }
         return Ok(output);
     }
@@ -211,7 +209,7 @@ fn generate_config(config: &TotpConfig, timestamp: u64) -> Result<String> {
     Ok(format!(
         "{:0width$}",
         u64::from(code) % modulus,
-        width = config.digits as usize
+        width = usize::try_from(config.digits).context("TOTP digits are too large")?
     ))
 }
 
@@ -232,94 +230,111 @@ mod tests {
     const SHA1_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
     #[test]
-    fn bare_base32_uses_standard_defaults() {
-        let config = parse(SHA1_SECRET).unwrap();
+    fn bare_base32_uses_standard_defaults() -> anyhow::Result<()> {
+        let config = anyhow::Context::context(parse(SHA1_SECRET), "unwrap")?;
 
         assert_eq!(config.algorithm, Algorithm::Sha1);
         assert_eq!(config.digits, 6);
         assert_eq!(config.period, 30);
-        assert_eq!(generate_config(&config, 59).unwrap(), "287082");
+        assert_eq!(generate_config(&config, 59).context("unwrap")?, "287082");
+        Ok(())
     }
 
     #[test]
-    fn formatted_base32_ignores_non_alphabet_characters() {
+    fn formatted_base32_ignores_non_alphabet_characters() -> anyhow::Result<()> {
         let formatted = "GEZD-GNBV GY3T.QOJQ/GEZDGNBVGY3TQOJQ==";
 
-        assert_eq!(generate(formatted, 59).unwrap(), "287082");
+        assert_eq!(generate(formatted, 59).context("unwrap")?, "287082");
+        Ok(())
     }
 
     #[test]
-    fn otpauth_supports_algorithms_digits_period_and_percent_encoding() {
-        let sha1 = parse(&format!(
-            "otpauth://totp/Test?secret={SHA1_SECRET}&algorithm=SHA1&digits=8&period=30"
-        ))
-        .unwrap();
-        assert_eq!(generate_config(&sha1, 59).unwrap(), "94287082");
+    fn otpauth_supports_algorithms_digits_period_and_percent_encoding() -> anyhow::Result<()> {
+        let sha1 = anyhow::Context::context(
+            parse(&format!(
+                "otpauth://totp/Test?secret={SHA1_SECRET}&algorithm=SHA1&digits=8&period=30"
+            )),
+            "unwrap",
+        )?;
+        assert_eq!(generate_config(&sha1, 59).context("unwrap")?, "94287082");
 
         let sha256 = parse("otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA%3D%3D%3D%3D&algorithm=SHA256&digits=8") // secrets-ignore: RFC 6238 public test vector
-            .unwrap();
-        assert_eq!(generate_config(&sha256, 59).unwrap(), "46119246");
+        .context("unwrap")?;
+        assert_eq!(generate_config(&sha256, 59).context("unwrap")?, "46119246");
 
         let sha512 = parse("otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA%3D&algorithm=sha512&digits=8") // secrets-ignore: RFC 6238 public test vector
-            .unwrap();
-        assert_eq!(generate_config(&sha512, 59).unwrap(), "90693936");
+        .context("unwrap")?;
+        assert_eq!(generate_config(&sha512, 59).context("unwrap")?, "90693936");
 
-        let custom_period = parse(&format!(
-            "otpauth://totp/Test?secret={SHA1_SECRET}&period=60"
-        ))
-        .unwrap();
-        assert_eq!(generate_config(&custom_period, 59).unwrap(), "755224");
+        let custom_period = anyhow::Context::context(
+            parse(&format!(
+                "otpauth://totp/Test?secret={SHA1_SECRET}&period=60"
+            )),
+            "unwrap",
+        )?;
+        assert_eq!(
+            generate_config(&custom_period, 59).context("unwrap")?,
+            "755224"
+        );
+        Ok(())
     }
 
     #[test]
-    fn steam_uses_steam_alphabet_and_length() {
+    fn steam_uses_steam_alphabet_and_length() -> anyhow::Result<()> {
         assert_eq!(
-            generate(&format!("steam://{SHA1_SECRET}"), 59).unwrap(),
+            generate(&format!("steam://{SHA1_SECRET}"), 59).context("unwrap")?,
             "PV9M4"
         );
         assert_eq!(
-            generate("steam://GEZD-GNBV GY3T.QOJQ/GEZDGNBVGY3TQOJQ==", 59).unwrap(),
+            generate("steam://GEZD-GNBV GY3T.QOJQ/GEZDGNBVGY3TQOJQ==", 59).context("unwrap")?,
             "PV9M4"
         );
+        Ok(())
     }
 
     #[test]
-    fn percent_decoding_preserves_literal_plus() {
-        assert_eq!(percent_decode("A+B%2BC").unwrap(), "A+B+C");
+    fn percent_decoding_preserves_literal_plus() -> anyhow::Result<()> {
+        assert_eq!(percent_decode("A+B%2BC").context("unwrap")?, "A+B+C");
+        Ok(())
     }
 
     #[test]
-    fn percent_decoding_covers_digit_lowercase_and_uppercase_hex() {
-        assert_eq!(percent_decode("%41").unwrap(), "A");
-        assert_eq!(percent_decode("%2c").unwrap(), ",");
-        assert_eq!(percent_decode("%2C").unwrap(), ",");
+    fn percent_decoding_covers_digit_lowercase_and_uppercase_hex() -> anyhow::Result<()> {
+        assert_eq!(percent_decode("%41").context("unwrap")?, "A");
+        assert_eq!(percent_decode("%2c").context("unwrap")?, ",");
+        assert_eq!(percent_decode("%2C").context("unwrap")?, ",");
+        Ok(())
     }
 
     #[test]
-    fn base32_decoding_covers_numeric_alphabet() {
-        assert_eq!(decode_base32("234567").unwrap(), vec![214, 249, 223]);
+    fn base32_decoding_covers_numeric_alphabet() -> anyhow::Result<()> {
+        assert_eq!(
+            decode_base32("234567").context("unwrap")?,
+            vec![214, 249, 223]
+        );
+        Ok(())
     }
 
     #[test]
-    fn invalid_totp_parameters_use_bitwarden_defaults_and_clamps() {
+    fn invalid_totp_parameters_use_bitwarden_defaults_and_clamps() -> anyhow::Result<()> {
         for uri in [
             format!("otpauth://totp/Test?secret={SHA1_SECRET}&period=0"),
             format!("otpauth://totp/Test?secret={SHA1_SECRET}&period=invalid"),
         ] {
-            assert_eq!(parse(&uri).unwrap().period, 30);
+            assert_eq!(parse(&uri).context("unwrap")?.period, 30);
         }
 
         for uri in [
             format!("otpauth://totp/Test?secret={SHA1_SECRET}&digits=0"),
             format!("otpauth://totp/Test?secret={SHA1_SECRET}&digits=invalid"),
         ] {
-            assert_eq!(parse(&uri).unwrap().digits, 6);
+            assert_eq!(parse(&uri).context("unwrap")?.digits, 6);
         }
         assert_eq!(
             parse(&format!(
                 "otpauth://totp/Test?secret={SHA1_SECRET}&digits=20"
             ))
-            .unwrap()
+            .context("unwrap")?
             .digits,
             10
         );
@@ -327,7 +342,7 @@ mod tests {
             parse(&format!(
                 "otpauth://totp/Test?secret={SHA1_SECRET}&digits=5"
             ))
-            .unwrap()
+            .context("unwrap")?
             .digits,
             5
         );
@@ -335,27 +350,34 @@ mod tests {
             parse(&format!(
                 "otpauth://totp/Test?secret={SHA1_SECRET}&algorithm=MD5"
             ))
-            .unwrap()
+            .context("unwrap")?
             .algorithm,
             Algorithm::Sha1
         );
+        Ok(())
     }
 
     #[test]
-    fn non_totp_otpauth_uri_is_rejected() {
-        let error = parse(&format!(
-            "otpauth://hotp/Test?secret={SHA1_SECRET}&counter=1"
-        ))
-        .unwrap_err()
+    fn non_totp_otpauth_uri_is_rejected() -> anyhow::Result<()> {
+        let error = anyhow::Context::context(
+            parse(&format!(
+                "otpauth://hotp/Test?secret={SHA1_SECRET}&counter=1"
+            ))
+            .err(),
+            "expected error",
+        )?
         .to_string();
 
         assert!(error.contains("Only TOTP"));
+        Ok(())
     }
 
     #[test]
-    fn invalid_secret_errors_do_not_include_the_seed() {
+    fn invalid_secret_errors_do_not_include_the_seed() -> anyhow::Result<()> {
         let invalid_seed = "0189-+/=";
-        let error = generate(invalid_seed, 59).unwrap_err().to_string();
+        let error = anyhow::Context::context(generate(invalid_seed, 59).err(), "expected error")?
+            .to_string();
         assert!(!error.contains(invalid_seed));
+        Ok(())
     }
 }

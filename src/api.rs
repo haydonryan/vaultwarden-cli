@@ -496,13 +496,16 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn client_for(server: &MockServer) -> ApiClient {
+    fn client_for(server: &MockServer) -> anyhow::Result<ApiClient> {
         // wiremock serves plain http; allow_insecure_http permits it for the client.
-        ApiClient::new_with_flags(&server.uri(), HttpPolicy::AllowInsecure).unwrap()
+        anyhow::Context::context(
+            ApiClient::new_with_flags(&server.uri(), HttpPolicy::AllowInsecure),
+            "unwrap",
+        )
     }
 
     #[tokio::test]
-    async fn rejects_oversized_success_response_body() {
+    async fn rejects_oversized_success_response_body() -> anyhow::Result<()> {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/sync"))
@@ -513,21 +516,25 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = client_for(&server);
-        let err = client
-            .get_json::<SyncResponse>("/api/sync", "token", "sync", "sync", "sync response")
-            .await
-            .unwrap_err();
+        let client = client_for(&server)?;
+        let err = anyhow::Context::context(
+            client
+                .get_json::<SyncResponse>("/api/sync", "token", "sync", "sync", "sync response")
+                .await
+                .err(),
+            "expected error",
+        )?;
 
         let msg = format!("{err:#}");
         assert!(
             msg.contains(&format!("{API_SUCCESS_BODY_LIMIT_BYTES}-byte limit")),
             "expected a limit error, got: {msg}"
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn rejects_oversized_token_response_body_during_login() {
+    async fn rejects_oversized_token_response_body_during_login() -> anyhow::Result<()> {
         // Mirrors a malicious/compromised identity endpoint streaming a
         // multi-GB /identity/connect/token body: the client must reject once
         // the token bound is exceeded instead of buffering the whole body.
@@ -544,21 +551,22 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = client_for(&server);
-        let err = client
-            .login("client-id", "client-secret")
-            .await
-            .unwrap_err();
+        let client = client_for(&server)?;
+        let err = anyhow::Context::context(
+            client.login("client-id", "client-secret").await.err(),
+            "expected error",
+        )?;
 
         let msg = format!("{err:#}");
         assert!(
             msg.contains(&format!("{API_TOKEN_RESPONSE_BODY_LIMIT_BYTES}-byte limit")),
             "expected a token-body limit error, got: {msg}"
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn accepts_success_response_within_limit() {
+    async fn accepts_success_response_within_limit() -> anyhow::Result<()> {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/sync"))
@@ -575,17 +583,20 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = client_for(&server);
-        let sync = client
-            .get_json::<SyncResponse>("/api/sync", "token", "sync", "sync", "sync response")
-            .await
-            .expect("valid response within limit should deserialize");
+        let client = client_for(&server)?;
+        let sync = anyhow::Context::context(
+            client
+                .get_json::<SyncResponse>("/api/sync", "token", "sync", "sync", "sync response")
+                .await,
+            "valid response within limit should deserialize",
+        )?;
 
         assert!(sync.ciphers.is_empty());
+        Ok(())
     }
 
     #[tokio::test]
-    async fn hostile_redirect_does_not_resend_credential_body() {
+    async fn hostile_redirect_does_not_resend_credential_body() -> anyhow::Result<()> {
         // A hostile identity server that redirects the credential-bearing login
         // POST to a second host. Redirects are disabled on the client, so the
         // 307 is surfaced as an error and the client_secret body is never
@@ -598,11 +609,14 @@ mod tests {
             .mount(&hostile)
             .await;
 
-        let client = client_for(&hostile);
-        let err = client
-            .login("client-id", "super-secret-client-secret")
-            .await
-            .unwrap_err();
+        let client = client_for(&hostile)?;
+        let err = anyhow::Context::context(
+            client
+                .login("client-id", "super-secret-client-secret")
+                .await
+                .err(),
+            "expected error",
+        )?;
 
         let msg = format!("{err:#}");
         assert!(
@@ -610,16 +624,17 @@ mod tests {
             "expected the 307 redirect to surface as a login error, got: {msg}"
         );
 
-        let target_requests = target.received_requests().await.unwrap();
+        let target_requests = anyhow::Context::context(target.received_requests().await, "unwrap")?;
         assert!(
             target_requests.is_empty(),
             "credential body must not be re-sent to the redirect target, got {} requests",
             target_requests.len()
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn cipher_by_id_percent_encodes_special_characters_in_path() {
+    async fn cipher_by_id_percent_encodes_special_characters_in_path() -> anyhow::Result<()> {
         let id = "abc/def?x=1#y";
         // `/`, `?`, and `#` are encoded; `=` is a valid path sub-delim and is left as-is.
         let encoded = "abc%2Fdef%3Fx=1%23y";
@@ -632,30 +647,31 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = client_for(&server);
-        let cipher = client
-            .cipher_by_id("token", id)
-            .await
-            .expect("encoded-id request should hit the correct endpoint");
+        let client = client_for(&server)?;
+        let cipher = anyhow::Context::context(
+            client.cipher_by_id("token", id).await,
+            "encoded-id request should hit the correct endpoint",
+        )?;
 
         assert_eq!(cipher.id.as_str(), id);
 
         // The id must be sent as a single percent-encoded path segment, not
         // split into `/api/ciphers/abc/def` with a query/fragment appended.
-        let received = server.received_requests().await.unwrap();
+        let received = anyhow::Context::context(server.received_requests().await, "unwrap")?;
         assert_eq!(received.len(), 1);
         assert_eq!(received[0].url.path(), format!("/api/ciphers/{encoded}"));
+        Ok(())
     }
 
-    fn json_padded_to(value: &serde_json::Value, len: usize) -> String {
-        let mut body = serde_json::to_string(value).expect("serialize json");
+    fn json_padded_to(value: &serde_json::Value, len: usize) -> anyhow::Result<String> {
+        let mut body = anyhow::Context::context(serde_json::to_string(value), "serialize json")?;
         assert!(body.len() <= len, "base json exceeds the padding target");
         body.push_str(&" ".repeat(len - body.len()));
-        body
+        Ok(body)
     }
 
     #[tokio::test]
-    async fn accepts_success_response_body_above_weakened_constant() {
+    async fn accepts_success_response_body_above_weakened_constant() -> anyhow::Result<()> {
         // `API_SUCCESS_BODY_LIMIT_BYTES` is `16 * 1024 * 1024`. Mutating either
         // multiplication into an addition yields a bound far below the real one
         // (1_048_592 or 17_408 bytes). A valid success body just above those
@@ -673,24 +689,27 @@ mod tests {
                 }
             }),
             1_048_593,
-        );
+        )?;
         Mock::given(method("GET"))
             .and(path("/api/sync"))
             .respond_with(ResponseTemplate::new(200).set_body_string(body))
             .mount(&server)
             .await;
 
-        let client = client_for(&server);
-        let sync = client
-            .get_json::<SyncResponse>("/api/sync", "token", "sync", "sync", "sync response")
-            .await
-            .expect("a success body above the weakened bound should deserialize");
+        let client = client_for(&server)?;
+        let sync = anyhow::Context::context(
+            client
+                .get_json::<SyncResponse>("/api/sync", "token", "sync", "sync", "sync response")
+                .await,
+            "a success body above the weakened bound should deserialize",
+        )?;
 
         assert!(sync.ciphers.is_empty());
+        Ok(())
     }
 
     #[tokio::test]
-    async fn accepts_token_response_body_above_weakened_constant() {
+    async fn accepts_token_response_body_above_weakened_constant() -> anyhow::Result<()> {
         // `API_TOKEN_RESPONSE_BODY_LIMIT_BYTES` is `1024 * 1024`; mutating it to
         // `1024 + 1024` yields a 2_048-byte bound. A valid token body above that
         // weakened bound must still deserialize.
@@ -703,24 +722,25 @@ mod tests {
                 "refresh_token": "refresh-token"
             }),
             3_000,
-        );
+        )?;
         Mock::given(method("POST"))
             .and(path("/identity/connect/token"))
             .respond_with(ResponseTemplate::new(200).set_body_string(body))
             .mount(&server)
             .await;
 
-        let client = client_for(&server);
-        let token = client
-            .login("client-id", "client-secret")
-            .await
-            .expect("a token body above the weakened bound should deserialize");
+        let client = client_for(&server)?;
+        let token = anyhow::Context::context(
+            client.login("client-id", "client-secret").await,
+            "a token body above the weakened bound should deserialize",
+        )?;
 
         assert_eq!(token.access_token, "access-token");
+        Ok(())
     }
 
     #[tokio::test]
-    async fn error_body_exactly_at_limit_is_not_marked_truncated() {
+    async fn error_body_exactly_at_limit_is_not_marked_truncated() -> anyhow::Result<()> {
         // A body of exactly `API_ERROR_BODY_LIMIT_BYTES` bytes fits the bound
         // exactly; only bodies beyond it are truncated and marked.
         let server = MockServer::start().await;
@@ -731,11 +751,11 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = client_for(&server);
-        let err = client
-            .login("client-id", "client-secret")
-            .await
-            .unwrap_err();
+        let client = client_for(&server)?;
+        let err = anyhow::Context::context(
+            client.login("client-id", "client-secret").await.err(),
+            "expected error",
+        )?;
         let message = err.to_string();
 
         assert!(
@@ -746,10 +766,11 @@ mod tests {
             !message.contains("[truncated"),
             "an exactly-sized error body must not be marked truncated: {message}"
         );
+        Ok(())
     }
 
     #[tokio::test]
-    async fn accepts_token_response_body_exactly_at_limit() {
+    async fn accepts_token_response_body_exactly_at_limit() -> anyhow::Result<()> {
         // A token body of exactly `API_TOKEN_RESPONSE_BODY_LIMIT_BYTES` bytes is
         // within the bound and must be accepted; rejecting it would turn the
         // inclusive limit into an exclusive one.
@@ -762,19 +783,20 @@ mod tests {
                 "refresh_token": "refresh-token"
             }),
             API_TOKEN_RESPONSE_BODY_LIMIT_BYTES,
-        );
+        )?;
         Mock::given(method("POST"))
             .and(path("/identity/connect/token"))
             .respond_with(ResponseTemplate::new(200).set_body_string(body))
             .mount(&server)
             .await;
 
-        let client = client_for(&server);
-        let token = client
-            .login("client-id", "client-secret")
-            .await
-            .expect("an exactly-sized token body is within the limit");
+        let client = client_for(&server)?;
+        let token = anyhow::Context::context(
+            client.login("client-id", "client-secret").await,
+            "an exactly-sized token body is within the limit",
+        )?;
 
         assert_eq!(token.access_token, "access-token");
+        Ok(())
     }
 }

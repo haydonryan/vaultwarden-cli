@@ -6,6 +6,9 @@ rust-version = "1.88"
 description = "CLI client for Vaultwarden - retrieve secrets for batch files and environment variables"
 authors = ["Haydon Ryan", "AI coders and agents"]
 license = "MIT"
+repository = "https://github.com/haydonryan/vaultwarden-cli"
+keywords = ["vaultwarden", "bitwarden", "secrets", "cli"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 argy = "0.1.21"
@@ -21,7 +24,7 @@ keyring-core = "1"
 regex = "1.13"
 base64 = "0.23"
 aes = "0.9"
-cbc = "0.2"
+cbc = { version = "0.2", features = ["alloc"] }
 hkdf = "0.13"
 sha2 = "0.11"
 hmac = "0.13"
@@ -85,20 +88,29 @@ pre-release-commit-message = "release: v{{version}}"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
-dbg_macro = "deny"
-get_unwrap = "deny"
-let_underscore_must_use = "deny"
-map_err_ignore = "deny"
-todo = "deny"
-unimplemented = "deny"
-unreachable = "deny"
-unused_result_ok = "deny"
+cargo = { level = "warn", priority = -1 }
+# Transitive rsa/crypto dependency versions cannot be unified without upgrading rsa.
+multiple_crate_versions = "allow"
+lint_groups_priority = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
-undocumented_unsafe_blocks = "deny"
-allow_attributes_without_reason = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_lossless = "warn"
+await_holding_lock = "deny"
+large_futures = "warn"
 fn_params_excessive_bools = "deny"
+dbg_macro = "deny"
+todo = "warn"
+get_unwrap = "deny"
+let_underscore_must_use = "deny"
+map_err_ignore = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unused_result_ok = "deny"
 
 [lints.rust]
 unsafe_code = "warn"

@@ -84,52 +84,56 @@ pub mod tests {
     use crate::crypto::{KdfIterations, MasterKey};
 
     #[test]
-    fn test_stretch_deterministic() {
+    fn test_stretch_deterministic() -> anyhow::Result<()> {
         let mk = MasterKey::derive(
             "p4ss",
             "user@example.com",
-            KdfIterations::new(100_000).expect("non-zero iterations"),
+            anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
         );
-        let s1 = mk.stretch().unwrap();
-        let s2 = mk.stretch().unwrap();
+        let s1 = anyhow::Context::context(mk.stretch(), "unwrap")?;
+        let s2 = anyhow::Context::context(mk.stretch(), "unwrap")?;
         assert_eq!(s1.enc_key, s2.enc_key);
         assert_eq!(s1.mac_key, s2.mac_key);
+        Ok(())
     }
 
     #[test]
-    fn test_enc_and_mac_keys_are_different() {
+    fn test_enc_and_mac_keys_are_different() -> anyhow::Result<()> {
         let mk = MasterKey::derive(
             "p4ss",
             "user@example.com",
-            KdfIterations::new(100_000).expect("non-zero iterations"),
+            anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
         );
-        let s = mk.stretch().unwrap();
+        let s = anyhow::Context::context(mk.stretch(), "unwrap")?;
         assert_ne!(&s.enc_key[..], &s.mac_key[..]);
+        Ok(())
     }
 
     #[test]
-    fn test_debug_redacts_key_material() {
+    fn test_debug_redacts_key_material() -> anyhow::Result<()> {
         let mk = MasterKey::derive(
             "p4ss",
             "user@example.com",
-            KdfIterations::new(100_000).expect("non-zero iterations"),
+            anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
         );
-        let s = mk.stretch().unwrap();
+        let s = anyhow::Context::context(mk.stretch(), "unwrap")?;
         assert_eq!(
             format!("{s:?}"),
             "StretchedKeys { enc_key: \"[REDACTED]\", mac_key: \"[REDACTED]\" }"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_keys_are_32_bytes() {
+    fn test_keys_are_32_bytes() -> anyhow::Result<()> {
         let mk = MasterKey::derive(
             "p4ss",
             "user@example.com",
-            KdfIterations::new(100_000).expect("non-zero iterations"),
+            anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
         );
-        let s = mk.stretch().unwrap();
+        let s = anyhow::Context::context(mk.stretch(), "unwrap")?;
         assert_eq!(s.enc_key.len(), 32);
         assert_eq!(s.mac_key.len(), 32);
+        Ok(())
     }
 }

@@ -23,10 +23,12 @@ pub(crate) static KEYRING_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::ne
 #[cfg(test)]
 mod tests {
     #[test]
-    fn install_rustls_crypto_provider_selects_post_quantum_aws_lc_rs_group() {
+    fn install_rustls_crypto_provider_selects_post_quantum_aws_lc_rs_group() -> anyhow::Result<()> {
         crate::install_rustls_crypto_provider();
-        let provider =
-            rustls::crypto::CryptoProvider::get_default().expect("rustls provider installed");
+        let provider = anyhow::Context::context(
+            rustls::crypto::CryptoProvider::get_default(),
+            "rustls provider installed",
+        )?;
         assert!(
             provider
                 .kx_groups
@@ -34,5 +36,6 @@ mod tests {
                 .any(|group| group.name() == rustls::NamedGroup::X25519MLKEM768),
             "installed provider should offer post-quantum X25519MLKEM768"
         );
+        Ok(())
     }
 }

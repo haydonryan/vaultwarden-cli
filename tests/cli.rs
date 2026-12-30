@@ -1,11 +1,11 @@
-mod support;
+pub mod support;
 
 use predicates::prelude::*;
 use support::TestContext;
 
 #[test]
-fn login_reads_client_credentials_from_environment() {
-    let ctx = TestContext::new();
+fn login_reads_client_credentials_from_environment() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("--allow-insecure-http")
@@ -17,11 +17,12 @@ fn login_reads_client_credentials_from_environment() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Failed to check server status"));
+    Ok(())
 }
 
 #[test]
-fn get_uri_subcommand_name_parses() {
-    let ctx = TestContext::new();
+fn get_uri_subcommand_name_parses() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("get-uri")
@@ -29,11 +30,12 @@ fn get_uri_subcommand_name_parses() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn run_uri_subcommand_name_parses() {
-    let ctx = TestContext::new();
+fn run_uri_subcommand_name_parses() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("run-uri")
@@ -43,11 +45,12 @@ fn run_uri_subcommand_name_parses() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn run_accepts_credential_name_alias() {
-    let ctx = TestContext::new();
+fn run_accepts_credential_name_alias() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("run")
@@ -56,11 +59,12 @@ fn run_accepts_credential_name_alias() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn run_accepts_multiple_name_flags() {
-    let ctx = TestContext::new();
+fn run_accepts_multiple_name_flags() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("run")
@@ -71,11 +75,12 @@ fn run_accepts_multiple_name_flags() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn run_parses_trailing_command_after_double_dash() {
-    let ctx = TestContext::new();
+fn run_parses_trailing_command_after_double_dash() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("run")
@@ -87,11 +92,12 @@ fn run_parses_trailing_command_after_double_dash() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn run_accepts_implicit_name_before_double_dash() {
-    let ctx = TestContext::new();
+fn run_accepts_implicit_name_before_double_dash() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("run")
@@ -101,11 +107,12 @@ fn run_accepts_implicit_name_before_double_dash() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn run_accepts_multiple_implicit_names_before_double_dash() {
-    let ctx = TestContext::new();
+fn run_accepts_multiple_implicit_names_before_double_dash() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("run")
@@ -116,11 +123,12 @@ fn run_accepts_multiple_implicit_names_before_double_dash() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn run_accepts_comma_separated_implicit_names_before_double_dash() {
-    let ctx = TestContext::new();
+fn run_accepts_comma_separated_implicit_names_before_double_dash() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("run")
@@ -130,11 +138,12 @@ fn run_accepts_comma_separated_implicit_names_before_double_dash() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }
 
 #[test]
-fn interpolate_accepts_output_file_option() {
-    let ctx = TestContext::new();
+fn interpolate_accepts_output_file_option() -> anyhow::Result<()> {
+    let ctx = TestContext::new()?;
 
     ctx.binary()
         .arg("interpolate")
@@ -145,4 +154,5 @@ fn interpolate_accepts_output_file_option() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("Not logged in"));
+    Ok(())
 }

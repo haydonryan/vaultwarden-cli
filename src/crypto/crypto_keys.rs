@@ -224,11 +224,12 @@ pub mod tests {
     use crate::crypto::{KdfIterations, MasterKey};
 
     #[test]
-    fn test_from_symmetric_key_valid() {
+    fn test_from_symmetric_key_valid() -> anyhow::Result<()> {
         let key = [0x42u8; 64];
-        let keys = CryptoKeys::from_symmetric_key(&key).unwrap();
+        let keys = anyhow::Context::context(CryptoKeys::from_symmetric_key(&key), "unwrap")?;
         assert_eq!(keys.enc_key(), &[0x42u8; 32]);
         assert_eq!(keys.mac_key(), &[0x42u8; 32]);
+        Ok(())
     }
 
     #[test]
@@ -238,90 +239,93 @@ pub mod tests {
     }
 
     #[test]
-    fn test_decrypt_invalid_format_no_dot() {
+    fn test_decrypt_invalid_format_no_dot() -> anyhow::Result<()> {
         let mk = MasterKey::derive(
             "p4ss",
             "user@example.com",
-            KdfIterations::new(100_000).expect("non-zero iterations"),
+            anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
         );
         let sym_key = vec![0x42u8; 64];
         let enc_key_v = test_helpers::encrypt_bytes_for_test(
             &sym_key,
-            mk.stretch().unwrap().enc_key(),
-            mk.stretch().unwrap().mac_key(),
-        );
-        let keys = mk
-            .stretch()
-            .unwrap()
-            .decrypt_symmetric_key(&enc_key_v)
-            .unwrap();
+            anyhow::Context::context(mk.stretch(), "unwrap")?.enc_key(),
+            anyhow::Context::context(mk.stretch(), "unwrap")?.mac_key(),
+        )?;
+        let keys = anyhow::Context::context(
+            anyhow::Context::context(mk.stretch(), "unwrap")?.decrypt_symmetric_key(&enc_key_v),
+            "unwrap",
+        )?;
 
         let result = keys.decrypt("invalid_no_dot");
         assert!(result.is_err());
         assert!(
             result
-                .unwrap_err()
+                .err()
+                .context("expected error")?
                 .to_string()
                 .contains("Invalid encrypted string format")
         );
+        Ok(())
     }
 
     #[test]
-    fn test_decrypt_invalid_encryption_type() {
+    fn test_decrypt_invalid_encryption_type() -> anyhow::Result<()> {
         let mk = MasterKey::derive(
             "p4ss",
             "user@example.com",
-            KdfIterations::new(100_000).expect("non-zero iterations"),
+            anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
         );
         let sym_key = vec![0x42u8; 64];
         let enc_key_v = test_helpers::encrypt_bytes_for_test(
             &sym_key,
-            mk.stretch().unwrap().enc_key(),
-            mk.stretch().unwrap().mac_key(),
-        );
-        let keys = mk
-            .stretch()
-            .unwrap()
-            .decrypt_symmetric_key(&enc_key_v)
-            .unwrap();
+            anyhow::Context::context(mk.stretch(), "unwrap")?.enc_key(),
+            anyhow::Context::context(mk.stretch(), "unwrap")?.mac_key(),
+        )?;
+        let keys = anyhow::Context::context(
+            anyhow::Context::context(mk.stretch(), "unwrap")?.decrypt_symmetric_key(&enc_key_v),
+            "unwrap",
+        )?;
 
         let result = keys.decrypt("99.abc|def|ghi");
         assert!(result.is_err());
         assert!(
             result
-                .unwrap_err()
+                .err()
+                .context("expected error")?
                 .to_string()
                 .contains("Unsupported encryption type")
         );
+        Ok(())
     }
 
     #[test]
-    fn test_decrypt_invalid_type_not_number() {
+    fn test_decrypt_invalid_type_not_number() -> anyhow::Result<()> {
         let mk = MasterKey::derive(
             "p4ss",
             "user@example.com",
-            KdfIterations::new(100_000).expect("non-zero iterations"),
+            anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
         );
         let sym_key = vec![0x42u8; 64];
         let enc_key_v = test_helpers::encrypt_bytes_for_test(
             &sym_key,
-            mk.stretch().unwrap().enc_key(),
-            mk.stretch().unwrap().mac_key(),
-        );
-        let keys = mk
-            .stretch()
-            .unwrap()
-            .decrypt_symmetric_key(&enc_key_v)
-            .unwrap();
+            anyhow::Context::context(mk.stretch(), "unwrap")?.enc_key(),
+            anyhow::Context::context(mk.stretch(), "unwrap")?.mac_key(),
+        )?;
+        let keys = anyhow::Context::context(
+            anyhow::Context::context(mk.stretch(), "unwrap")?.decrypt_symmetric_key(&enc_key_v),
+            "unwrap",
+        )?;
 
         let result = keys.decrypt("abc.iv|ciphertext|mac");
         assert!(result.is_err());
         assert!(
             result
-                .unwrap_err()
+                .err()
+                .context("expected error")?
                 .to_string()
                 .contains("Invalid encryption type")
         );
+        Ok(())
     }
 
     #[test]
@@ -343,21 +347,24 @@ pub mod tests {
     }
 
     #[test]
-    fn test_decrypt_invalid_base64_iv() {
+    fn test_decrypt_invalid_base64_iv() -> anyhow::Result<()> {
         let enc_key = [0x00u8; 32];
         let mac_key = [0x20u8; 32];
         let result = CryptoKeys::decrypt_with_keys(&enc_key, &mac_key, "2.!!!invalid!!|AAAA|AAAA");
         assert!(result.is_err());
         assert!(
             result
-                .unwrap_err()
+                .err()
+                .context("expected error")?
                 .to_string()
                 .contains("Failed to decode IV")
         );
+
+        Ok(())
     }
 
     #[test]
-    fn test_decrypt_invalid_base64_ciphertext() {
+    fn test_decrypt_invalid_base64_ciphertext() -> anyhow::Result<()> {
         let enc_key = [0x00u8; 32];
         let mac_key = [0x20u8; 32];
         let result = CryptoKeys::decrypt_with_keys(
@@ -368,33 +375,35 @@ pub mod tests {
         assert!(result.is_err());
         assert!(
             result
-                .unwrap_err()
+                .err()
+                .context("expected error")?
                 .to_string()
                 .contains("Failed to decode ciphertext")
         );
+        Ok(())
     }
 
     #[test]
-    fn test_decrypt_to_string_invalid() {
+    fn test_decrypt_to_string_invalid() -> anyhow::Result<()> {
         let mk = MasterKey::derive(
             "p4ss",
             "user@example.com",
-            KdfIterations::new(100_000).expect("non-zero iterations"),
+            anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
         );
         let sym_key = vec![0x42u8; 64];
         let enc_key_v = test_helpers::encrypt_bytes_for_test(
             &sym_key,
-            mk.stretch().unwrap().enc_key(),
-            mk.stretch().unwrap().mac_key(),
-        );
-        let keys = mk
-            .stretch()
-            .unwrap()
-            .decrypt_symmetric_key(&enc_key_v)
-            .unwrap();
+            anyhow::Context::context(mk.stretch(), "unwrap")?.enc_key(),
+            anyhow::Context::context(mk.stretch(), "unwrap")?.mac_key(),
+        )?;
+        let keys = anyhow::Context::context(
+            anyhow::Context::context(mk.stretch(), "unwrap")?.decrypt_symmetric_key(&enc_key_v),
+            "unwrap",
+        )?;
 
         let result = keys.decrypt_to_string("invalid");
         assert!(result.is_err());
+        Ok(())
     }
 
     /// Test helpers that mirror the original `test_helpers` module.
@@ -410,29 +419,36 @@ pub mod tests {
             plaintext: &[u8],
             enc_key: &[u8; 32],
             mac_key: &[u8; 32],
-        ) -> String {
+        ) -> anyhow::Result<String> {
             let iv: Vec<u8> = (64u8..80).collect();
             let mut buf = plaintext.to_vec();
             let msg_len = buf.len();
             buf.resize(msg_len + 16, 0);
 
-            let ciphertext = Aes256CbcEnc::new_from_slices(enc_key.as_slice(), &iv)
-                .unwrap()
-                .encrypt_padded::<Pkcs7>(&mut buf, msg_len)
-                .unwrap()
-                .to_vec();
+            let ciphertext = anyhow::Context::context(
+                anyhow::Context::context(
+                    Aes256CbcEnc::new_from_slices(enc_key.as_slice(), &iv),
+                    "unwrap",
+                )?
+                .encrypt_padded::<Pkcs7>(&mut buf, msg_len),
+                "unwrap",
+            )?
+            .to_vec();
 
-            let mut hmac = Hmac::<Sha256>::new_from_slice(mac_key.as_slice()).unwrap();
+            let mut hmac = anyhow::Context::context(
+                Hmac::<Sha256>::new_from_slice(mac_key.as_slice()),
+                "unwrap",
+            )?;
             hmac.update(&iv);
             hmac.update(&ciphertext);
             let mac = hmac.finalize().into_bytes();
 
-            format!(
+            Ok(format!(
                 "2.{}|{}|{}",
                 BASE64.encode(&iv),
                 BASE64.encode(&ciphertext),
                 BASE64.encode(mac)
-            )
+            ))
         }
     }
 
@@ -442,7 +458,7 @@ pub mod tests {
         use super::*;
         use crate::crypto::{KdfIterations, MasterKey};
 
-        fn make_keys() -> (CryptoKeys, [u8; 32], [u8; 32]) {
+        fn make_keys() -> anyhow::Result<(CryptoKeys, [u8; 32], [u8; 32])> {
             let enc_key = [0x42u8; 32];
             let mac_key = [0x43u8; 32];
             let sym_key: Vec<u8> = {
@@ -453,115 +469,121 @@ pub mod tests {
             let mk = MasterKey::derive(
                 "testpw",
                 "test@example.com",
-                KdfIterations::new(100_000).expect("non-zero iterations"),
+                anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
             );
-            let stretched = mk.stretch().unwrap();
+            let stretched = anyhow::Context::context(mk.stretch(), "unwrap")?;
             let encrypted =
-                encrypt_bytes_for_test(&sym_key, stretched.enc_key(), stretched.mac_key());
-            let keys = mk
-                .stretch()
-                .unwrap()
-                .decrypt_symmetric_key(&encrypted)
-                .unwrap();
-            (keys, enc_key, mac_key)
+                encrypt_bytes_for_test(&sym_key, stretched.enc_key(), stretched.mac_key())?;
+            let keys = anyhow::Context::context(
+                anyhow::Context::context(mk.stretch(), "unwrap")?.decrypt_symmetric_key(&encrypted),
+                "unwrap",
+            )?;
+            Ok((keys, enc_key, mac_key))
         }
 
         #[test]
-        fn test_roundtrip_simple_text() {
-            let (keys, _, _) = make_keys();
+        fn test_roundtrip_simple_text() -> anyhow::Result<()> {
+            let (keys, _, _) = make_keys()?;
             let plaintext = b"Hello, World!";
-            let encrypted = encrypt_bytes_for_test(plaintext, keys.enc_key(), keys.mac_key());
-            let decrypted = keys.decrypt(&encrypted).unwrap();
+            let encrypted = encrypt_bytes_for_test(plaintext, keys.enc_key(), keys.mac_key())?;
+            let decrypted = anyhow::Context::context(keys.decrypt(&encrypted), "unwrap")?;
             assert_eq!(decrypted, plaintext);
+            Ok(())
         }
 
         #[test]
-        fn test_roundtrip_unicode() {
-            let (keys, _, _) = make_keys();
+        fn test_roundtrip_unicode() -> anyhow::Result<()> {
+            let (keys, _, _) = make_keys()?;
             let plaintext = "Hello, 世界! 🔐";
             let encrypted =
-                encrypt_bytes_for_test(plaintext.as_bytes(), keys.enc_key(), keys.mac_key());
-            let decrypted = keys.decrypt_to_string(&encrypted).unwrap();
+                encrypt_bytes_for_test(plaintext.as_bytes(), keys.enc_key(), keys.mac_key())?;
+            let decrypted = anyhow::Context::context(keys.decrypt_to_string(&encrypted), "unwrap")?;
             assert_eq!(decrypted, plaintext);
+            Ok(())
         }
 
         #[test]
-        fn test_roundtrip_empty_string() {
-            let (keys, _, _) = make_keys();
-            let encrypted = encrypt_bytes_for_test(b"", keys.enc_key(), keys.mac_key());
-            let decrypted = keys.decrypt(&encrypted).unwrap();
+        fn test_roundtrip_empty_string() -> anyhow::Result<()> {
+            let (keys, _, _) = make_keys()?;
+            let encrypted = encrypt_bytes_for_test(b"", keys.enc_key(), keys.mac_key())?;
+            let decrypted = anyhow::Context::context(keys.decrypt(&encrypted), "unwrap")?;
             assert_eq!(decrypted, b"");
+            Ok(())
         }
 
         #[test]
-        fn test_roundtrip_long_text() {
-            let (keys, _, _) = make_keys();
+        fn test_roundtrip_long_text() -> anyhow::Result<()> {
+            let (keys, _, _) = make_keys()?;
             let plaintext: Vec<u8> = (0..1000)
-                .map(|i| u8::try_from(i % 256).expect("i % 256 fits in u8"))
-                .collect();
-            let encrypted = encrypt_bytes_for_test(&plaintext, keys.enc_key(), keys.mac_key());
-            let decrypted = keys.decrypt(&encrypted).unwrap();
+                .map(|i| u8::try_from(i % 256))
+                .collect::<Result<Vec<u8>, _>>()?;
+            let encrypted = encrypt_bytes_for_test(&plaintext, keys.enc_key(), keys.mac_key())?;
+            let decrypted = anyhow::Context::context(keys.decrypt(&encrypted), "unwrap")?;
             assert_eq!(decrypted, plaintext);
+            Ok(())
         }
 
         #[test]
-        fn test_mac_verification_fails_on_tampered_data() {
-            let (keys, _, _) = make_keys();
+        fn test_mac_verification_fails_on_tampered_data() -> anyhow::Result<()> {
+            let (keys, _, _) = make_keys()?;
             let plaintext = b"Secret data";
-            let encrypted = encrypt_bytes_for_test(plaintext, keys.enc_key(), keys.mac_key());
+            let encrypted = encrypt_bytes_for_test(plaintext, keys.enc_key(), keys.mac_key())?;
 
             let parts: Vec<&str> = encrypted.split('|').collect();
             let tampered = format!("{}|AAAA{}|{}", parts[0], &parts[1][4..], parts[2]);
             let result = keys.decrypt(&tampered);
             assert!(result.is_err());
+            Ok(())
         }
 
         #[test]
-        fn test_extra_pipe_segment_rejected() {
-            let (keys, _, _) = make_keys();
+        fn test_extra_pipe_segment_rejected() -> anyhow::Result<()> {
+            let (keys, _, _) = make_keys()?;
             let plaintext = b"Secret data";
-            let valid = encrypt_bytes_for_test(plaintext, keys.enc_key(), keys.mac_key());
+            let valid = encrypt_bytes_for_test(plaintext, keys.enc_key(), keys.mac_key())?;
             // Appending a 4th pipe-separated segment must be rejected, not ignored.
             let malformed = format!("{valid}|junk");
             let result = keys.decrypt(&malformed);
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("too many segments")
             );
+            Ok(())
         }
 
         #[test]
-        fn test_wrong_key_fails_decryption() {
+        fn test_wrong_key_fails_decryption() -> anyhow::Result<()> {
             let enc_key = [0x42u8; 32];
             let mac_key = [0x43u8; 32];
 
             let plaintext = b"Secret data";
-            let encrypted = encrypt_bytes_for_test(plaintext, &enc_key, &mac_key);
+            let encrypted = encrypt_bytes_for_test(plaintext, &enc_key, &mac_key)?;
 
             let mk = MasterKey::derive(
                 "otherpw",
                 "other@example.com",
-                KdfIterations::new(100_000).expect("non-zero iterations"),
+                anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
             );
-            let stretched = mk.stretch().unwrap();
+            let stretched = anyhow::Context::context(mk.stretch(), "unwrap")?;
             let sym_key: Vec<u8> = {
                 let mut v = [0x99u8; 32].to_vec();
                 v.extend_from_slice(&[0x99u8; 32]);
                 v
             };
             let enc_sym =
-                encrypt_bytes_for_test(&sym_key, stretched.enc_key(), stretched.mac_key());
-            let wrong_keys = mk
-                .stretch()
-                .unwrap()
-                .decrypt_symmetric_key(&enc_sym)
-                .unwrap();
+                encrypt_bytes_for_test(&sym_key, stretched.enc_key(), stretched.mac_key())?;
+            let wrong_keys = anyhow::Context::context(
+                anyhow::Context::context(mk.stretch(), "unwrap")?.decrypt_symmetric_key(&enc_sym),
+                "unwrap",
+            )?;
 
             let result = wrong_keys.decrypt(&encrypted);
             assert!(result.is_err());
+            Ok(())
         }
     }
 
@@ -576,107 +598,127 @@ pub mod tests {
         use sha2::Sha256;
 
         #[test]
-        fn test_decrypt_rsa_type4_success() {
+        fn test_decrypt_rsa_type4_success() -> anyhow::Result<()> {
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
             let public_key = PublicKey::from(&private_key);
 
             let plaintext = b"secret data";
             let padding = Oaep::<Sha1>::new();
-            let encrypted = public_key.encrypt(&mut rng, padding, plaintext).unwrap();
+            let encrypted = anyhow::Context::context(
+                public_key.encrypt(&mut rng, padding, plaintext),
+                "unwrap",
+            )?;
             let encrypted_str = format!("4.{}", BASE64.encode(&encrypted));
 
-            let decrypted = decrypt_rsa(&encrypted_str, &private_key).unwrap();
+            let decrypted =
+                anyhow::Context::context(decrypt_rsa(&encrypted_str, &private_key), "unwrap")?;
             assert_eq!(decrypted, plaintext);
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_rsa_type6_success() {
+        fn test_decrypt_rsa_type6_success() -> anyhow::Result<()> {
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
             let public_key = PublicKey::from(&private_key);
 
             let plaintext = b"secret data";
             let padding = Oaep::<Sha256>::new();
-            let encrypted = public_key.encrypt(&mut rng, padding, plaintext).unwrap();
+            let encrypted = anyhow::Context::context(
+                public_key.encrypt(&mut rng, padding, plaintext),
+                "unwrap",
+            )?;
             let encrypted_str = format!("6.{}", BASE64.encode(&encrypted));
 
-            let decrypted = decrypt_rsa(&encrypted_str, &private_key).unwrap();
+            let decrypted =
+                anyhow::Context::context(decrypt_rsa(&encrypted_str, &private_key), "unwrap")?;
             assert_eq!(decrypted, plaintext);
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_rsa_invalid_format() {
+        fn test_decrypt_rsa_invalid_format() -> anyhow::Result<()> {
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
 
             let result = decrypt_rsa("nodot", &private_key);
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Invalid encrypted string format")
             );
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_rsa_invalid_type() {
+        fn test_decrypt_rsa_invalid_type() -> anyhow::Result<()> {
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
 
             let result = decrypt_rsa("abc.AAAA", &private_key);
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Invalid encryption type")
             );
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_rsa_unsupported_type() {
+        fn test_decrypt_rsa_unsupported_type() -> anyhow::Result<()> {
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
 
             let result = decrypt_rsa("5.AAAA", &private_key);
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Unsupported RSA encryption type")
             );
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_rsa_invalid_base64() {
+        fn test_decrypt_rsa_invalid_base64() -> anyhow::Result<()> {
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
 
             let result = decrypt_rsa("4.!!!notbase64!!!", &private_key);
             assert!(result.is_err());
             assert!(
                 result
-                    .unwrap_err()
+                    .err()
+                    .context("expected error")?
                     .to_string()
                     .contains("Failed to decode RSA ciphertext")
             );
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_private_key_success() {
+        fn test_decrypt_private_key_success() -> anyhow::Result<()> {
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
-            let der = private_key.to_pkcs8_der().unwrap().as_bytes().to_vec();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
+            let der = anyhow::Context::context(private_key.to_pkcs8_der(), "unwrap")?
+                .as_bytes()
+                .to_vec();
 
             let mk = MasterKey::derive(
                 "testpw",
                 "test@example.com",
-                KdfIterations::new(100_000).expect("non-zero iterations"),
+                anyhow::Context::context(KdfIterations::new(100_000), "non-zero iterations")?,
             );
-            let stretched = mk.stretch().unwrap();
+            let stretched = anyhow::Context::context(mk.stretch(), "unwrap")?;
             let sym_key: Vec<u8> = {
                 let mut v = vec![0x42u8; 32];
                 v.extend_from_slice(&[0x43u8; 32]);
@@ -686,39 +728,46 @@ pub mod tests {
                 &sym_key,
                 stretched.enc_key(),
                 stretched.mac_key(),
-            );
-            let keys = mk
-                .stretch()
-                .unwrap()
-                .decrypt_symmetric_key(&enc_sym)
-                .unwrap();
+            )?;
+            let keys = anyhow::Context::context(
+                anyhow::Context::context(mk.stretch(), "unwrap")?.decrypt_symmetric_key(&enc_sym),
+                "unwrap",
+            )?;
 
-            let encrypted = crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
-                &der,
-                keys.enc_key(),
-                keys.mac_key(),
-            );
-            let decrypted_key = keys.decrypt_private_key(&encrypted).unwrap();
+            let encrypted =
+                crate::crypto::crypto_keys::tests::test_helpers::encrypt_bytes_for_test(
+                    &der,
+                    keys.enc_key(),
+                    keys.mac_key(),
+                )?;
+            let decrypted_key =
+                anyhow::Context::context(keys.decrypt_private_key(&encrypted), "unwrap")?;
 
-            let _ = decrypted_key.to_pkcs8_der().unwrap();
+            let _ = anyhow::Context::context(decrypted_key.to_pkcs8_der(), "unwrap")?;
+            Ok(())
         }
 
         #[test]
-        fn test_decrypt_org_key_success() {
+        fn test_decrypt_org_key_success() -> anyhow::Result<()> {
             let mut rng = rand::rng();
-            let private_key = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_key = anyhow::Context::context(PrivateKey::new(&mut rng, 2048), "unwrap")?;
             let public_key = PublicKey::from(&private_key);
 
             let org_plaintext: Vec<u8> = (0..64).collect();
             let padding = Oaep::<Sha256>::new();
-            let encrypted = public_key
-                .encrypt(&mut rng, padding, &org_plaintext)
-                .unwrap();
+            let encrypted = anyhow::Context::context(
+                public_key.encrypt(&mut rng, padding, &org_plaintext),
+                "unwrap",
+            )?;
             let encrypted_str = format!("6.{}", BASE64.encode(&encrypted));
 
-            let org_keys = CryptoKeys::decrypt_org_key(&encrypted_str, &private_key).unwrap();
+            let org_keys = anyhow::Context::context(
+                CryptoKeys::decrypt_org_key(&encrypted_str, &private_key),
+                "unwrap",
+            )?;
             assert_eq!(org_keys.enc_key(), &org_plaintext[0..32]);
             assert_eq!(org_keys.mac_key(), &org_plaintext[32..64]);
+            Ok(())
         }
     }
 }
